@@ -96,3 +96,35 @@ export async function releasePromptIntent(sessionId: SessionId, intent: PromptIn
   const previous = await updateIntent(sessionId, intent, 'release')
   if (previous !== intent.requestId) throw new Error('pending prompt identity changed before settlement')
 }
+
+/** Read a complete original binding. Unknown or legacy storage never supplies a replay key. */
+export async function readPromptIntent(sessionId: SessionId): Promise<PromptIntent | undefined> {
+  const db = await openIntents()
+  try {
+    return await new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE, 'readwrite', { durability: 'strict' })
+      if (tx.durability !== 'strict') {
+        tx.abort()
+        reject(new Error('strict pending prompt storage is unavailable'))
+        return
+      }
+      let intent: PromptIntent | undefined
+      tx.oncomplete = () => resolve(intent)
+      tx.onabort = () => reject(tx.error ?? new Error('pending prompt binding is unavailable'))
+      const read = tx.objectStore(STORE).get(sessionId)
+      read.onsuccess = () => {
+        if (read.result === undefined) return
+        if (!isIntent(read.result)) { tx.abort(); return }
+        intent = read.result
+      }
+    })
+  } finally { db.close() }
+}
+
+/** Serialize cooperating same-origin sends and reconciliation through local settlement. */
+export function withPromptIntentLock<T>(sessionId: SessionId, run: () => Promise<T>): Promise<T | undefined> {
+  const locks = window.navigator.locks
+  if (locks === undefined) throw new Error('pending prompt locking is unavailable')
+  return locks.request(DATABASE + ':' + sessionId, { ifAvailable: true }, lock =>
+    lock === null ? undefined : run())
+}
