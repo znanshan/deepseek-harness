@@ -109,6 +109,15 @@ export class JsonlSessionHandle implements SessionHandle {
     return this.state.inheritedEventCount
   }
 
+  /** The routed checkpoint must cover the live prefix captured at dispatch. */
+  async flushRoutedPrefix(required: SessionLogOffset): Promise<void> {
+    await this.drainLive()
+    if (this.state.cursor < required) {
+      throw new Error(`session "${this.id}": routed writer missing required prefix (${this.state.cursor} < ${required})`)
+    }
+    await this.flush()
+  }
+
   /**
    * Read a slice of the valid contiguous logical log; see the seam contract.
    * @param offset - first logical seq to include (default 0).
@@ -546,9 +555,10 @@ export class JsonlBackendTracker {
    * owns no separate storage connection, so closing handles is the complete
    * teardown. The returned effect removes listeners before closing handles.
    * @param ctx - the backend's resource-owning context.
+   * @param hasStoredSession - observe an existing stored identity when no active route exists.
    * @returns the disposer to run after persistence consumers finish unloading.
    */
-  install(ctx: Context): () => Promise<void> {
+  install(ctx: Context, hasStoredSession: (id: SessionId) => Promise<boolean>): () => Promise<void> {
     const { writers, openHandles, name } = this
     return ctx.effect(function* () {
       yield async () => {
@@ -567,13 +577,18 @@ export class JsonlBackendTracker {
           ctx.logger.warn(`session-persistence: background write for session "${session.id}" failed (buffered events retained): ${String(error)}`)
         })
       })
-      yield ctx.on('session/flush', (session: Session) => {
+      yield ctx.on('session/flush', async (session: Session) => {
         const writer = writers.get(session.id)
-        if (writer === null || writer === undefined) return undefined
-        return (async () => {
-          await writer.drainLive()
-          await writer.flush()
-        })()
+        if (writer === null || writer === undefined) {
+          // Intentionally unrouted memory-only Sessions retain no-op semantics.
+          // An existing stored identity or pending claim cannot acknowledge a lost route.
+          if (writer === null || await hasStoredSession(session.id)) {
+            throw new Error(`session "${session.id}": no active routed writer for checkpoint`)
+          }
+          return
+        }
+        await writer.flushRoutedPrefix(session.seq)
+        if (writers.get(session.id) !== writer) throw new Error(`session "${session.id}": routed writer changed during checkpoint`)
       })
       yield ctx.on('session/disposed', (session: Session) => {
         const writer = writers.get(session.id)
