@@ -5,6 +5,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-api-gateway'
 import type { UserMessage } from '@deepseek-ai/dsh-llm'
 import type { SessionId } from '@deepseek-ai/dsh-session'
+import type { SessionObservation } from '@deepseek-ai/dsh-session-query'
 import { deadline, MAX_TIMER_DELAY_MS, timeoutOf } from '@deepseek-ai/dsh-timeout'
 import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
 import type { JsonValue } from '@deepseek-ai/dsh-util-values'
@@ -16,6 +17,7 @@ import { StateListener } from './listener.ts'
 import type { VersionedSessionState } from './listener.ts'
 
 const DEFAULT_WAIT_TIMEOUT_MS = 30_000
+type ReadAdmission = (observation: SessionObservation | undefined) => void
 
 /** Reads and waits without activating or cancelling Session execution. */
 export class StateController {
@@ -32,8 +34,10 @@ export class StateController {
    * @param signal - read cancellation.
    * @returns current passive state.
    */
-  async state(request: SessionStateRequest, signal: AbortSignal): Promise<SessionState> {
-    return this.readState(request.sessionId, signal)
+  async state(
+    request: SessionStateRequest, signal: AbortSignal, admit?: (observation: SessionObservation | undefined) => void,
+  ): Promise<SessionState> {
+    return this.readState(request.sessionId, signal, false, admit)
   }
 
   /**
@@ -42,8 +46,8 @@ export class StateController {
    * @param signal - observation cancellation.
    * @returns complete state replacements, starting with the current state.
    */
-  async *observeState(request: SessionStateRequest, signal: AbortSignal): AsyncIterable<SessionState> {
-    using listener = this.listen(request.sessionId, signal)
+  async *observeState(request: SessionStateRequest, signal: AbortSignal, admit?: ReadAdmission): AsyncIterable<SessionState> {
+    using listener = this.listen(request.sessionId, signal, admit)
     for await (const { state } of listener.observeStates()) yield state
   }
 
@@ -53,7 +57,9 @@ export class StateController {
    * @param signal - cancellation of this wait only, never of Agent execution.
    * @returns the stopping reason and last complete state; no state before timeout is an error.
    */
-  async wait(request: SessionWaitRequest, signal: AbortSignal): Promise<SessionWaitValue> {
+  async wait(
+    request: SessionWaitRequest, signal: AbortSignal, admit?: ReadAdmission, admitOutput?: ReadAdmission,
+  ): Promise<SessionWaitValue> {
     const timeoutMs = request.timeoutMs ?? DEFAULT_WAIT_TIMEOUT_MS
     const afterSeq = request.afterSeq ?? -1
     const maxMessages = request.maxMessages ?? DEFAULT_MAX_MESSAGES
@@ -67,7 +73,7 @@ export class StateController {
       throw new RemoteError('gateway/bad-request', 'timeoutMs must be a positive supported timer delay', {})
     }
     using timer = deadline(signal, timeoutMs, 'session/wait-timeout')
-    using listener = this.listen(request.sessionId, timer.signal)
+    using listener = this.listen(request.sessionId, timer.signal, admit)
     const sessionId = request.sessionId
     const statesGenerator = listener.observeStates(1_000)
     let nextStatePromise = statesGenerator.next()
@@ -116,13 +122,13 @@ export class StateController {
     signal.throwIfAborted()
     if (currentState === undefined) throw new RemoteError('session/wait-timeout', 'No Session state arrived before the wait deadline', {})
     const output = await this.historyController.assistantOutput(
-      sessionId, afterSeq, currentState.cursor, maxMessages, signal,
+      sessionId, afterSeq, currentState.cursor, maxMessages, signal, ...admitOutput === undefined ? [] : [admitOutput],
     )
     return { reason, state: currentState, output }
   }
 
-  private listen(sessionId: SessionId, signal: AbortSignal): StateListener {
-    return new StateListener(this.ctx, sessionId, signal, readSignal => this.readState(sessionId, readSignal))
+  private listen(sessionId: SessionId, signal: AbortSignal, admit?: ReadAdmission): StateListener {
+    return new StateListener(this.ctx, sessionId, signal, readSignal => this.readState(sessionId, readSignal, false, admit))
   }
 
   /**
@@ -131,8 +137,33 @@ export class StateController {
    * @param retried - whether a live source already redirected this read once.
    * @returns one passive state sample.
    */
-  private async readState(sessionId: SessionId, signal: AbortSignal, retried = false): Promise<SessionState> {
+  private async readState(
+    sessionId: SessionId, signal: AbortSignal, retried = false, admit?: (observation: SessionObservation | undefined) => void,
+  ): Promise<SessionState> {
     signal.throwIfAborted()
+    if (admit !== undefined) {
+      using observation = await this.historyController.qualifiedObservation(sessionId, signal, admit)
+      signal.throwIfAborted()
+      const live = this.ctx.sessions.get(sessionId)
+      const agent = this.ctx.agents.get(sessionId)
+      const current = (): boolean => this.ctx.sessions.get(sessionId) === live
+        && this.ctx.agents.get(sessionId) === agent
+        && (observation.source === 'live'
+          ? live !== undefined && live.header === observation.header && live.seq - 1 === observation.cursor
+          : live === undefined)
+        && (agent === undefined || agent.session === live)
+      if (!current()) {
+        if (!retried) return this.readState(sessionId, signal, true, admit)
+        admit(undefined)
+      }
+      admit(observation)
+      if (!current()) admit(undefined)
+      if (observation.header.cwd === undefined) rejectNotFound({ kind: 'session', sessionId })
+      return {
+        cursor: observation.cursor, active: agent !== undefined, running: agent?.status === 'running',
+        queue: agent === undefined ? null : queueItems(agent), pendingInput: this.pendingInput(sessionId),
+      }
+    }
     const agent = this.ctx.agents.get(sessionId)
     if (agent !== undefined) {
       if (agent.session.header.cwd === undefined) rejectNotFound({ kind: 'session', sessionId })

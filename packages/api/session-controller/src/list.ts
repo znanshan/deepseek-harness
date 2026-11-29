@@ -199,7 +199,7 @@ export class ApiSessionList {
    * @param signal - cancellation for list and search reads.
    * @returns authorized bounded Session search results.
    */
-  async search(query: string, signal: AbortSignal): Promise<SessionSearchValue> {
+  async search(query: string, signal: AbortSignal, permits?: (id: SessionId) => Promise<boolean>): Promise<SessionSearchValue> {
     const normalizedQuery = normalizeSearchQuery(query)
     signal.throwIfAborted()
     const provider = this.ctx.get('sessionQuery')
@@ -213,9 +213,13 @@ export class ApiSessionList {
     try {
       const visible = await provider.listSessions(signal)
       signal.throwIfAborted()
-      const visibleIds = new Set(visible
-        .filter(record => record.header.cwd !== undefined)
-        .map(record => record.header.id))
+      const visibleIds = new Set<SessionId>()
+      for (const record of visible) {
+        signal.throwIfAborted()
+        if (record.header.cwd !== undefined && (permits === undefined || await permits(record.header.id))) {
+          visibleIds.add(record.header.id)
+        }
+      }
       if (visibleIds.size === 0) return { items: [], hasMore: false }
       const authorized: SessionSearchItem[] = []
       const acceptedIds = new Set<SessionId>()
@@ -240,6 +244,7 @@ export class ApiSessionList {
               { kind: 'surface', values: ['current'] },
             ],
             limit: requestedLimit,
+            ...(permits === undefined ? {} : { sessionFilters: [{ kind: 'id' as const, values: [...visibleIds] }] }),
             ...(requestedCursor === undefined ? {} : { cursor: requestedCursor }),
           }, { signal })
           signal.throwIfAborted()
@@ -273,6 +278,7 @@ export class ApiSessionList {
             || hit.bestMatch.surface !== 'current'
             || !MESSAGE_TYPES.has(hit.bestMatch.type)
             || acceptedIds.has(hit.header.id)) continue
+          if (permits !== undefined && !await permits(hit.header.id)) continue
           acceptedIds.add(hit.header.id)
           authorized.push({
             sessionId: hit.header.id,
@@ -288,16 +294,18 @@ export class ApiSessionList {
         if (authorized.length > SESSION_SEARCH_RESULT_LIMIT || page.nextCursor === undefined) break
         cursor = page.nextCursor
       }
-      return {
-        items: authorized.slice(0, SESSION_SEARCH_RESULT_LIMIT),
-        hasMore: authorized.length > SESSION_SEARCH_RESULT_LIMIT,
+      const current: SessionSearchItem[] = []
+      for (const item of authorized) {
+        signal.throwIfAborted()
+        if (permits === undefined || await permits(item.sessionId)) current.push(item)
       }
+      return { items: current.slice(0, SESSION_SEARCH_RESULT_LIMIT), hasMore: current.length > SESSION_SEARCH_RESULT_LIMIT }
     } catch (error: unknown) {
       signal.throwIfAborted()
       if (error instanceof SessionQueryError && error.code === 'SESSION_QUERY_ABORTED') {
         throw new RemoteError('gateway/cancelled', 'session search was aborted', {})
       }
-      throw new RemoteError('gateway/internal', `session search failed: ${String(error)}`, {})
+      throw new RemoteError('gateway/internal', permits === undefined ? `session search failed: ${String(error)}` : 'session search failed', {})
     }
   }
 

@@ -222,6 +222,103 @@ export class RemoteAccessService extends TypertRemoteService {
   }
 
   /**
+   * Qualify a concrete call before lookup. Neither qualification nor an
+   * asynchronous wait can transfer or add the underlying grant.
+   * @param request - validated original call and resolved resources.
+   * @param signal - invocation cancellation.
+   * @returns current admission decision.
+   */
+  async admitCall(request: RemoteAccessRequest<Principal>, signal: AbortSignal): Promise<RemoteAccessDecision> {
+    signal.throwIfAborted()
+    const entry = this.policies.get(request.principal.kind)
+    const decision = this.decide(request)
+    signal.throwIfAborted()
+    if (decision.kind !== 'allow') return decision
+    if (request.principal.kind === 'owner' || request.action === FOLLOW_ACTION) return decision
+    if (entry === undefined || this.lifetime.signal.aborted || this.policies.get(request.principal.kind) !== entry) return NO_ALLOW
+    if (entry.policy.qualifyCall === undefined) return decision
+    try {
+      const qualified = await entry.policy.qualifyCall(request, signal)
+      signal.throwIfAborted()
+      if (typeof qualified !== 'object' || qualified === null
+        || (qualified.kind !== 'allow' && (qualified.kind !== 'deny' || typeof qualified.reason !== 'string'))) {
+        throw new TypeError('remote access: invalid call qualification')
+      }
+      if (qualified.kind === 'deny') return qualified
+      if (this.lifetime.signal.aborted || this.policies.get(request.principal.kind) !== entry) return NO_ALLOW
+      const current = this.decide(request)
+      signal.throwIfAborted()
+      return this.lifetime.signal.aborted || this.policies.get(request.principal.kind) !== entry ? NO_ALLOW : current
+    } catch (error) {
+      signal.throwIfAborted()
+      this.report(entry, `qualify call for ${request.action}`, error)
+      return POLICY_FAILED
+    }
+  }
+
+  /**
+   * Bind an optional effect qualification to the invocation and exact resource.
+   * The native owner must present its actual cut, not the earlier preflight.
+   * @param resource - concrete resource whose effect is being performed.
+   * @param args - validated request arguments from the owning method.
+   * @param signal - invocation cancellation.
+   * @returns a synchronous check, or undefined for ordinary unqualified callers.
+   */
+  bindObservedAdmission(
+    resource: RemoteAccessResource, args: Readonly<Record<string, unknown>>, signal: AbortSignal,
+  ): ((effect: unknown) => boolean) | undefined {
+    const invocation = this.ctx.invocation
+    const principal = principalOf(invocation)
+    if (invocation === undefined || principal === undefined) return undefined
+    const entry = this.policies.get(principal.kind)
+    if (entry === undefined) return () => false
+    if (entry.policy.qualifyCall === undefined && entry.policy.qualifyObserved === undefined) return undefined
+    const action: RemoteAccessAction = `${invocation.request.namespace}/${invocation.request.method}`
+    const request = { principal, action, resources: [resource], args }
+    const current = (): boolean => !signal.aborted && !invocation.signal.aborted && !invocation.peer.signal.aborted
+      && !this.lifetime.signal.aborted
+      && this.policies.get(principal.kind) === entry
+    return (effect) => {
+      try {
+        if (!current() || this.decide(request).kind !== 'allow' || !current()) return false
+        if (entry.policy.qualifyObserved === undefined) return false
+        const qualified = entry.policy.qualifyObserved(request, effect)
+        if (typeof qualified !== 'object' || qualified === null
+          || (qualified.kind !== 'allow' && (qualified.kind !== 'deny' || typeof qualified.reason !== 'string'))) {
+          throw new TypeError('remote access: invalid effect qualification')
+        }
+        return qualified.kind === 'allow' && current() && this.decide(request).kind === 'allow' && current()
+      } catch (error) {
+        this.report(entry, `qualify effect for ${action}`, error)
+        return false
+      }
+    }
+  }
+
+  /**
+   * Qualify one concrete item of a global collection; a global grant alone
+   * never implies disclosure of the item's resource.
+   * @param resource - identity of the item.
+   * @param args - validated collection request.
+   * @param signal - collection cancellation.
+   * @returns whether this item may be disclosed now.
+   */
+  async admitItem(resource: RemoteAccessResource, args: Readonly<Record<string, unknown>>, signal: AbortSignal): Promise<boolean> {
+    signal.throwIfAborted()
+    const invocation = this.ctx.invocation
+    const principal = principalOf(invocation)
+    if (invocation === undefined || principal === undefined) return true
+    if (invocation.peer.signal.aborted) return false
+    const entry = this.policies.get(principal.kind)
+    if (entry === undefined) return false
+    if (entry.policy.qualifyCall === undefined) return this.allows(resource)
+    const action: RemoteAccessAction = `${invocation.request.namespace}/${invocation.request.method}`
+    const decision = await this.admitCall({ principal, action, resources: [{ kind: 'global' }, resource], args }, signal)
+    return decision.kind === 'allow' && !invocation.peer.signal.aborted && !signal.aborted
+      && this.policies.get(principal.kind) === entry
+  }
+
+  /**
    * Filter items inside a Remote method. The invocation is read from the
    * Context that accessed this service, so call it as
    * `this.ctx.remoteAccess.allows(resource)` from the Remote method. Each

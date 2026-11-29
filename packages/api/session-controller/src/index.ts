@@ -293,21 +293,27 @@ export class SessionController extends TypertRemoteService {
   @Remote('list')
   async list(_request: SessionListRequest, signal: AbortSignal): Promise<SessionListValue> {
     const items = await this.listState.list(signal)
-    return { items: items.filter(item => this.ctx.remoteAccess.allows({ kind: 'session', id: item.sessionId })) }
+    if (principalOf(this.ctx.invocation) === undefined) return { items }
+    const visible: typeof items = []
+    for (const item of items) {
+      if (await this.ctx.remoteAccess.admitItem({ kind: 'session', id: item.sessionId }, { _request }, signal)) visible.push(item)
+    }
+    return { items: visible }
   }
 
   /**
    * Search visible Session content without resuming an Agent. A non-owner
-   * receives only the hits whose Session `allows()` admits; `hasMore`
-   * describes the bounded result before that filtering.
+   * searches only the admitted Session corpus; result bounds and `hasMore`
+   * describe the admitted results.
    * @param request - literal message-content query.
    * @param signal - cancellation for list and search reads.
    * @returns authorized bounded Session search results.
    */
   @Remote('search')
   async search(request: SessionSearchRequest, signal: AbortSignal): Promise<SessionSearchValue> {
-    const result = await this.listState.search(request.query, signal)
-    return { ...result, items: result.items.filter(item => this.ctx.remoteAccess.allows({ kind: 'session', id: item.sessionId })) }
+    const permits = principalOf(this.ctx.invocation) === undefined ? undefined
+      : (id: SessionId) => this.ctx.remoteAccess.admitItem({ kind: 'session', id }, { request }, signal)
+    return this.listState.search(request.query, signal, permits)
   }
 
   /**
@@ -622,7 +628,8 @@ export class SessionController extends TypertRemoteService {
    */
   @Remote('page')
   page(request: SessionPageRequest, signal: AbortSignal): Promise<SessionEventsPage> {
-    return this.historyController.events(request, signal)
+    const id = request.address.kind === 'session' ? request.address.sessionId : request.address.childSessionId
+    return this.historyController.events(request, signal, this.bindReadAdmission(id, { request }, signal, 'session/page', 'session-history-page'))
   }
 
   /**
@@ -633,7 +640,8 @@ export class SessionController extends TypertRemoteService {
    */
   @Remote
   events(request: SessionPageRequest, signal: AbortSignal): Promise<SessionEventsPage> {
-    return this.historyController.events(request, signal)
+    const id = request.address.kind === 'session' ? request.address.sessionId : request.address.childSessionId
+    return this.historyController.events(request, signal, this.bindReadAdmission(id, { request }, signal, 'session/events', 'session-history-page'))
   }
 
   /**
@@ -644,7 +652,9 @@ export class SessionController extends TypertRemoteService {
    */
   @Remote({ mode: 'stream' })
   observeEvent(request: SessionObserveEventRequest, signal: AbortSignal): AsyncIterable<SessionEventFrame> {
-    return this.historyController.observeEvent(request, signal)
+    const id = request.address.kind === 'session' ? request.address.sessionId : request.address.childSessionId
+    return this.historyController.observeEvent(request, signal,
+      this.bindReadAdmission(id, { request }, signal, 'session/observeEvent', 'session-event-opening'))
   }
 
   /**
@@ -655,7 +665,8 @@ export class SessionController extends TypertRemoteService {
    */
   @Remote({ mode: 'stream' })
   observeProjections(request: SessionProjectionsRequest, signal: AbortSignal): AsyncIterable<SessionProjectionFrame> {
-    return this.historyController.observeProjections(request, signal)
+    return this.historyController.observeProjections(request, signal,
+      this.bindReadAdmission(request.sessionId, { request }, signal, 'session/observeProjections', 'session-projection-opening'))
   }
 
   /**
@@ -666,7 +677,8 @@ export class SessionController extends TypertRemoteService {
    */
   @Remote
   state(request: SessionStateRequest, signal: AbortSignal): Promise<SessionState> {
-    return this.stateController.state(request, signal)
+    return this.stateController.state(request, signal,
+      this.bindReadAdmission(request.sessionId, { request }, signal, 'session/state', 'session-state-read'))
   }
 
   /**
@@ -677,7 +689,8 @@ export class SessionController extends TypertRemoteService {
    */
   @Remote({ mode: 'stream' })
   observeState(request: SessionStateRequest, signal: AbortSignal): AsyncIterable<SessionState> {
-    return this.stateController.observeState(request, signal)
+    return this.stateController.observeState(request, signal,
+      this.bindReadAdmission(request.sessionId, { request }, signal, 'session/observeState', 'session-state-read'))
   }
 
   /**
@@ -688,7 +701,9 @@ export class SessionController extends TypertRemoteService {
    */
   @Remote
   wait(request: SessionWaitRequest, signal: AbortSignal): Promise<SessionWaitValue> {
-    return this.stateController.wait(request, signal)
+    return this.stateController.wait(request, signal,
+      this.bindReadAdmission(request.sessionId, { request }, signal, 'session/wait', 'session-state-read'),
+      this.bindReadAdmission(request.sessionId, { request }, signal, 'session/wait', 'session-wait-output'))
   }
 
   /**
@@ -711,7 +726,22 @@ export class SessionController extends TypertRemoteService {
    */
   @Remote('projections')
   projections(request: SessionProjectionsRequest, signal: AbortSignal): Promise<SessionProjectionsValue> {
-    return this.historyController.projections(request, signal)
+    return this.historyController.projections(request, signal,
+      this.bindReadAdmission(request.sessionId, { request }, signal, 'session/projections', 'session-projection-read'))
+  }
+
+  private bindReadAdmission(
+    id: SessionId, args: Readonly<Record<string, unknown>>, signal: AbortSignal,
+    action: 'session/page' | 'session/events' | 'session/projections' | 'session/state' | 'session/observeEvent' | 'session/observeProjections' | 'session/observeState' | 'session/wait',
+    kind: 'session-history-page' | 'session-projection-read' | 'session-state-read' | 'session-event-opening' | 'session-projection-opening' | 'session-wait-output',
+  ): ((observation: SessionObservation | undefined) => void) | undefined {
+    const admit = this.ctx.remoteAccess.bindObservedAdmission({ kind: 'session', id }, args, signal)
+    if (admit === undefined) return undefined
+    return (observation) => {
+      if (observation === undefined || observation.header.id !== id || !admit({ kind, observation })) {
+        throw new RemoteError('remote-access/denied', 'Session read is unavailable', { action, reason: 'no-allow' })
+      }
+    }
   }
 
   /**
@@ -724,13 +754,16 @@ export class SessionController extends TypertRemoteService {
     for await (const frame of this.controlState.control(signal)) {
       switch (frame.type) {
         case 'baseline': {
-          const projections = Object.fromEntries(Object.entries(frame.value.projections)
-            .filter(([sessionId]) => this.ctx.remoteAccess.allows({ kind: 'session', id: sessionId as SessionId })))
+          const visible: [string, (typeof frame.value.projections)[SessionId]][] = []
+          for (const [sessionId, projection] of Object.entries(frame.value.projections)) {
+            if (await this.ctx.remoteAccess.admitItem({ kind: 'session', id: sessionId as SessionId }, {}, signal)) visible.push([sessionId, projection])
+          }
+          const projections = Object.fromEntries(visible)
           yield { type: 'baseline', value: { ...frame.value, projections } }
           break
         }
         case 'projection':
-          if (this.ctx.remoteAccess.allows({ kind: 'session', id: frame.sessionId })) yield frame
+          if (await this.ctx.remoteAccess.admitItem({ kind: 'session', id: frame.sessionId }, {}, signal)) yield frame
           break
         /* v8 ignore next -- closed control-frame union. */
         default:
