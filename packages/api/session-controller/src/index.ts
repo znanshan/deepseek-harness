@@ -10,7 +10,7 @@ import z from '@deepseek-ai/schemastery'
 import { errorChain, ReasoningEffortId, type MessageSource } from '@deepseek-ai/dsh-llm'
 import type {} from '@deepseek-ai/dsh-client-file-upload'
 import { canOpenNativePath, nativeFileManager, nativeFileApplications, openNativeFileApplication, openNativeAssociatedPath, revealNativePath } from '@deepseek-ai/dsh-native-command'
-import type { SessionId } from '@deepseek-ai/dsh-session'
+import type { Session, SessionId } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-session-projection-cache'
 import type { SessionObservation } from '@deepseek-ai/dsh-session-query'
 import {
@@ -219,7 +219,9 @@ export class SessionController extends TypertRemoteService {
     // opening frame arriving during that await would otherwise have no listener.
     this.historyController = new HistoryController(ctx)
     this.stateController = new StateController(ctx, this.historyController)
-    this.webController = new WebController(ctx, this.historyController, (observation) => { this.promote(observation) })
+    this.webController = new WebController(ctx, this.historyController, (observation, admitResume) => {
+      this.promote(observation, admitResume)
+    })
     this.listState = new ApiSessionList(ctx, this.listWorkSliceMs)
     await this.commands.initialize()
     ctx.fiber.assertActive()
@@ -262,12 +264,13 @@ export class SessionController extends TypertRemoteService {
    * Request background activation through the existing Session Agent controller.
    * @param observation - owned lease disposed by the background task; callers retain their own lease separately.
    */
-  private promote(observation: SessionObservation): void {
+  private promote(observation: SessionObservation, admitResume?: (session: Session) => boolean): void {
     const sessionId = observation.header.id
     const task = (async () => {
       using ownedObservation = observation
-      const result = await this.agents.resolveObservedAgent(ownedObservation)
-      if ('error' in result) this.ctx.emit('api-session/error', sessionId, result.error.message)
+      const result = await this.agents.resolveObservedAgent(ownedObservation, admitResume)
+      if ('error' in result) this.ctx.emit('api-session/error', sessionId,
+        admitResume === undefined ? result.error.message : 'Session activation is unavailable')
     })().catch((error: unknown) => {
       this.ctx.logger.error(`session-controller: background activation for "${sessionId}" failed: ${errorChain(error)}`)
     })
@@ -715,7 +718,9 @@ export class SessionController extends TypertRemoteService {
    */
   @Remote({ mode: 'stream' })
   follow(request: SessionFollowRequest, signal: AbortSignal): AsyncIterable<SessionFollowFrame> {
-    return this.webController.follow(request, signal)
+    const id = request.address.kind === 'session' ? request.address.sessionId : request.address.childSessionId
+    const admit = this.ctx.remoteAccess.bindObservedAdmission({ kind: 'session', id }, { request }, signal)
+    return this.webController.follow(request, signal, admit)
   }
 
   /**

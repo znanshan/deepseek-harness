@@ -108,6 +108,38 @@ function message(text: string) {
 }
 
 describe('Session Controller access', () => {
+  it('qualifies the actual follow opening and refuses subsequent frames after observed eligibility is withdrawn', async () => {
+    const { ctx, shared } = await harness()
+    await ctx.plugin(TypertGatewayService)
+    let allowed = false
+    ctx.remoteAccess.registerPolicy('test-guest', {
+      bindings: () => [{
+        role: { name: 'test:follow', resource: 'session', actions: ['session/follow'] },
+        resource: { kind: 'session', id: SHARED },
+      }],
+      qualifyCall: async () => ({ kind: 'allow' }),
+      qualifyObserved: (_request, effect) => {
+        const cut = effect as { kind: string; observation: import('@deepseek-ai/dsh-session-query').SessionObservation }
+        return allowed && cut.kind === 'session-follow-opening' && cut.observation.header.id === SHARED
+          ? { kind: 'allow' } : { kind: 'deny', reason: 'no-allow' }
+      },
+    })
+    const peer: PeerScope = { id: 'qualified-follow-peer' as PeerId, ctx, principal: GUEST, interactions: 'none',
+      signal: new AbortController().signal, dispose: async () => {} }
+    const follow = async () => (await ctx.typertGateway.stream({ peer, namespace: 'session', method: 'follow',
+      args: { request: { address: { kind: 'session', sessionId: SHARED } } } }))[Symbol.asyncIterator]()
+    const denied = await follow()
+    try { await expect(denied.next()).rejects.toMatchObject({ code: 'remote-access/denied' }) }
+    finally { await denied.return?.() }
+    allowed = true
+    const opened = await follow()
+    try {
+      expect((await opened.next()).value).toMatchObject({ type: 'snapshot' })
+      allowed = false
+      shared.session.append('user/message', message('private after cut'), { surfaceOp: 'append' })
+      await expect(opened.next()).rejects.toMatchObject({ code: 'remote-access/denied' })
+    } finally { await opened.return?.() }
+  })
   it('requires both call qualification and the actual projected read cut', async () => {
     const { ctx, shared, hidden } = await harness()
     await ctx.plugin(TypertGatewayService)

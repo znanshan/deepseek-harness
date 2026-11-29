@@ -167,13 +167,14 @@ export class ApiSessionAgentController {
    * @param observation - Host-owned observation whose preparation stays pinned through setup.
    * @returns the live Agent or a stable Session-domain failure.
    */
-  async resolveObservedAgent(observation: SessionObservation): Promise<ApiSessionAgentResult> {
-    return this.resolve(observation.header.id, observation)
+  async resolveObservedAgent(observation: SessionObservation, admitResume?: (session: Session) => boolean): Promise<ApiSessionAgentResult> {
+    return this.resolve(observation.header.id, observation, admitResume)
   }
 
   private async resolve(
     sessionId: SessionId,
     observation?: SessionObservation,
+    admitResume?: (session: Session) => boolean,
   ): Promise<ApiSessionAgentResult> {
     const live = this.liveAgent(sessionId)
     if (live !== undefined) return live
@@ -184,7 +185,7 @@ export class ApiSessionAgentController {
 
     let resume = this.resumes.get(sessionId)
     if (resume === undefined) {
-      resume = this.resume(sessionId, observation).finally(() => { this.resumes.delete(sessionId) })
+      resume = this.resume(sessionId, observation, admitResume).finally(() => { this.resumes.delete(sessionId) })
       this.resumes.set(sessionId, resume)
     }
     try {
@@ -325,8 +326,8 @@ export class ApiSessionAgentController {
       : { agent }
   }
 
-  private async resume(sessionId: SessionId, supplied?: SessionObservation): Promise<Agent> {
-    if (supplied !== undefined) return this.resumeObserved(sessionId, supplied)
+  private async resume(sessionId: SessionId, supplied?: SessionObservation, admitResume?: (session: Session) => boolean): Promise<Agent> {
+    if (supplied !== undefined) return this.resumeObserved(sessionId, supplied, admitResume)
     try {
       using observation = await this.ctx.sessionQuery.observeSession(sessionId)
       return await this.resumeObserved(sessionId, observation)
@@ -342,6 +343,7 @@ export class ApiSessionAgentController {
   private async resumeObserved(
     sessionId: SessionId,
     observation: SessionObservation,
+    admitResume?: (session: Session) => boolean,
   ): Promise<Agent> {
     if (observation.header.id !== sessionId || observation.header.cwd === undefined) {
       throw new ApiSessionNotFound(`session "${sessionId}" not found`)
@@ -349,7 +351,8 @@ export class ApiSessionAgentController {
     if (hasApiSessionSubagentOwner({ header: observation.header })) {
       throw new ApiSessionSubagentOwnership(sessionId)
     }
-    const composition = await this.composeAgent(this.presetForObservation(observation))
+    const expectedPreset = this.presetForObservation(observation)
+    const composition = await this.composeAgent(expectedPreset, admitResume !== undefined)
     const published = this.ctx.sessions.get(sessionId)
     if (published !== undefined && hasApiSessionSubagentOwner(published)) {
       throw new ApiSessionSubagentOwnership(sessionId)
@@ -358,6 +361,9 @@ export class ApiSessionAgentController {
       resumeSessionId: sessionId,
       agentOptions: this.agentOptions(sessionId, composition.agentPreset),
       setup: composition.setup,
+      ...(admitResume === undefined ? {} : { admitResume: (session: Session) =>
+        session.id === sessionId && this.presetForSession(session) === expectedPreset
+        && composition.agentPreset === expectedPreset && admitResume(session) }),
     })).agent
   }
 

@@ -51,7 +51,7 @@ Client 列表行和驻留 Session 使用当前 `sessionListMetadata` 投影纠�
 
 非 owner 的 `session.create` 固定本次请求或默认的 preset，需要在精确 `agentPreset` 资源上获准 `session/create`。创建新 Session（包括指名 Session 后回退新建）还需要全局 action；指名已有 Session 需要其 Session action。复用空白 Session 并改变其组合时，还需要在该 Session 和目标 preset 上获准 `agentPresets/select`。在具体创建或选择边界及发布前再次检查准入；恢复空白 Session 时重新核对记录的 preset。可信 Host 与 owner 调用保留既有行为。
 
-声明具体资格的 policy 在历史 page/events、projections、被动状态、事件／投影流开启及后续出帧、各次状态采样时收到实际投影观察；wait 最终输出另在实际观察处独立核定。资格读取路径拒绝缺失或待迁移的观察，不启动迁移。`list` 与 `control` 逐项核定；受限 `search` 将获准语料固定到 provider 的 Session ID 过滤，复核返回项，结果上限与 `hasMore` 按获准结果计算。Owner 搜索保留无范围限制的原生 provider 路径。这些检查尚不覆盖全部激活及写入效果。
+声明具体资格的 policy 在历史 page/events、projections、被动状态、事件／投影流开启及后续出帧、各次状态采样时收到实际投影观察；wait 最终输出另在实际观察处独立核定。资格读取路径拒绝缺失或待迁移的观察，不启动迁移。`list` 与 `control` 逐项核定；受限 `search` 将获准语料固定到 provider 的 Session ID 过滤，复核返回项，结果上限与 `hasMore` 按获准结果计算。Owner 搜索保留无范围限制的原生 provider 路径。 受限 `follow` 核定实际投影开场及后续出帧；冷态激活在修复前独立核定 writer 恢复出的 detached Session，解析出的 preset 必须与观察身份一致。受限开场不发布迁移。其他写入及激活效果尚未由这些检查覆盖。
 
 非 owner 的 `session/fork` 需要源 Session、global（新身份创建）与精确继承或默认的 `agentPreset` 资源上独立获准该 action。Controller 从观察到的源切点固定 preset，在异步解析后、AgentLoop 不可逆存储创建开始前重新检查准入。受限调用不主动触发旧日志迁移。Owner 与可信 Host 行为保持不变。
 
