@@ -5,6 +5,7 @@ import type { DraftSnapshot } from '../src/client/contract/draft-editor.ts'
 import { createConversationStore, readConversationDraft, readConversationViewPreference } from '../src/client/stores.ts'
 
 const KEY = 'dsh.conversation'
+const VIEW_KEY = 'dsh.conversation-view'
 
 beforeEach(() => {
   localStorage.clear()
@@ -16,6 +17,31 @@ afterEach(() => {
 })
 
 describe('createConversationStore', () => {
+  it('never restores a stale draft when another live instance changes only its View', () => {
+    const sessionId = 'same-session' as SessionId
+    const writer = createConversationStore().create(sessionId)
+    writer.actions.setDraft('submitted')
+    const stale = createConversationStore().create(sessionId)
+    writer.actions.setDraft({ text: '', references: [] })
+    stale.actions.setView('trajectory')
+    expect(readConversationDraft(sessionId)).toEqual({ text: '', references: [] })
+    stale.actions.openView('chat', 'call')
+    stale.actions.completeViewRequest()
+    expect(readConversationDraft(sessionId)).toEqual({ text: '', references: [] })
+    expect(readConversationViewPreference(sessionId)).toBe('chat')
+  })
+
+  it('does not reset a more recent View preference when persisting a draft', () => {
+    const sessionId = 'view-race' as SessionId
+    const writer = createConversationStore().create(sessionId)
+    writer.actions.setView('chat')
+    const stale = createConversationStore().create(sessionId)
+    writer.actions.setView('trajectory')
+    stale.actions.setDraft('new content')
+    expect(readConversationViewPreference(sessionId)).toBe('trajectory')
+    expect(readConversationDraft(sessionId).text).toBe('new content')
+  })
+
   it('owns draft, selected View, and one-shot View requests', () => {
     const store = createConversationStore().create()
     expect(store.store.getSnapshot()).toEqual({ draft: '', view: null, viewRequest: null })
@@ -52,6 +78,7 @@ describe('createConversationStore', () => {
 
     first.clearPersisted()
     expect(localStorage.getItem(`${KEY}.sess-1`)).toBeNull()
+    expect(localStorage.getItem(`${VIEW_KEY}.sess-1`)).toBeNull()
   })
 
   it('creates independent live instances', () => {
@@ -68,7 +95,7 @@ describe('createConversationStore', () => {
     store.actions.setView('trajectory')
     expect(readConversationViewPreference(sessionId)).toBe('trajectory')
 
-    localStorage.setItem(`${KEY}.${sessionId}`, '{invalid')
+    localStorage.setItem(`${VIEW_KEY}.${sessionId}`, '{invalid')
     expect(readConversationViewPreference(sessionId)).toBeNull()
   })
 
@@ -86,7 +113,10 @@ describe('createConversationStore', () => {
     store.actions.setView('trajectory')
 
     expect(JSON.parse(localStorage.getItem(`${KEY}.${sessionId}`)!)).toEqual({
-      draft, view: 'trajectory', viewRequest: null,
+      draft, view: null, viewRequest: null,
+    })
+    expect(JSON.parse(localStorage.getItem(`${VIEW_KEY}.${sessionId}`)!)).toEqual({
+      view: 'trajectory', viewRequest: null,
     })
     expect(readConversationDraft(sessionId)).toEqual(draft)
     expect(createConversationStore().create(sessionId).getSnapshot().draft).toEqual(draft)
@@ -104,6 +134,22 @@ describe('createConversationStore', () => {
     localStorage.setItem(`${KEY}.${sessionId}`, raw)
     expect(readConversationDraft(sessionId)).toEqual({ text: '🙂 draft\nsecond line', references: [] })
     expect(localStorage.getItem(`${KEY}.${sessionId}`)).toBe(raw)
+  })
+
+  it('preserves legacy View until changed and never falls back from a malformed new record', () => {
+    const id = 'legacy-view' as SessionId
+    const raw = JSON.stringify({ draft: 'unsent', view: 'chat', viewRequest: null })
+    localStorage.setItem(`${KEY}.${id}`, raw)
+    const store = createConversationStore().create(id)
+    expect(store.getSnapshot()).toMatchObject({ draft: 'unsent', view: 'chat' })
+    expect(localStorage.getItem(`${KEY}.${id}`)).toBe(raw)
+    store.actions.setDraft('edited')
+    expect(readConversationViewPreference(id)).toBe('chat')
+    store.actions.setView('trajectory')
+    expect(readConversationViewPreference(id)).toBe('trajectory')
+    localStorage.setItem(`${VIEW_KEY}.${id}`, '{bad')
+    expect(readConversationViewPreference(id)).toBeNull()
+    expect(readConversationDraft(id).text).toBe('edited')
   })
 
   it.each(['null', '42', '"text"', '[]', '{}', '{invalid'])('ignores unusable saved records: %s', (raw) => {
@@ -158,7 +204,7 @@ describe('createConversationStore', () => {
       const sessionId = 'denied' as SessionId
       expect(readConversationDraft(sessionId)).toEqual({ text: '', references: [] })
       expect(readConversationViewPreference(sessionId)).toBeNull()
-      expect(read.mock.calls).toEqual([[`${KEY}.${sessionId}`], [`${KEY}.${sessionId}`]])
+      expect(read.mock.calls).toEqual([[`${KEY}.${sessionId}`], [`${VIEW_KEY}.${sessionId}`]])
     } finally { read.mockRestore() }
   })
 })
