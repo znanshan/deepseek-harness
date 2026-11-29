@@ -331,11 +331,28 @@ export interface SessionPromptRequest {
   /** Non-whitespace text or attachments; an empty array continues an eligible failed idle Session. */
   readonly content: readonly PromptContentPart[]
   readonly clientTimeZone?: string
+  /** Require a verified durable first-insertion receipt rather than live acceptance alone. */
+  readonly durability?: 'required'
+}
+
+/** Original-request confirmation without replay or activation; may settle admitted physical durability. */
+export interface SessionPromptReconcileRequest {
+  readonly sessionId: SessionId
+  readonly requestId: SessionRequestId
+  readonly mode: 'reconcile'
+  readonly requestProof: string
+  readonly clientTimeZone?: string
 }
 
 /** Receipt after one prompt enters the target Agent inbox. */
 export interface SessionPromptValue {
   readonly accepted: true
+  /** Present only after the original insertion has crossed the persistence barrier and been read back. */
+  readonly durable?: {
+    readonly messageId: string
+    readonly seq: number
+    readonly requestProof: string
+  }
 }
 
 /** Durable image read request. */

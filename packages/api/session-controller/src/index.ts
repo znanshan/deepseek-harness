@@ -56,6 +56,7 @@ import type {
   SessionEventsPage, SessionPageRequest, SessionEventFrame, SessionObserveEventRequest,
   SessionProjectionFrame, SessionStateRequest, SessionState, SessionWaitRequest, SessionWaitValue,
   SessionPromptRequest,
+  SessionPromptReconcileRequest,
   SessionPromptValue,
   SessionRenameRequest,
   SessionRenameValue,
@@ -552,9 +553,9 @@ export class SessionController extends TypertRemoteService {
    * @returns acknowledgement that the Agent accepted the prompt.
    */
   @Remote('prompt')
-  async prompt(request: SessionPromptRequest, signal: AbortSignal): Promise<SessionPromptValue> {
+  async prompt(request: SessionPromptRequest | SessionPromptReconcileRequest, signal: AbortSignal): Promise<SessionPromptValue> {
     signal.throwIfAborted()
-    if (request.content.length > 0 && !hasPromptContent(request.content)) {
+    if (request.mode !== 'reconcile' && request.content.length > 0 && !hasPromptContent(request.content)) {
       throw new RemoteError('gateway/bad-request', 'prompt content must include non-whitespace text or an attachment', {})
     }
     const clientTimeZone = request.clientTimeZone === undefined
@@ -570,12 +571,18 @@ export class SessionController extends TypertRemoteService {
     // The caller is recorded only when it is not the owner, so owner messages keep their exact source.
     const principal = principalOf(this.ctx.invocation)
     const source: MessageSource = {
-      kind: request.content.length === 0 ? 'retry' : 'user',
+      kind: request.mode !== 'reconcile' && request.content.length === 0 ? 'retry' : 'user',
       rpcId: request.requestId,
       ...(clientTimeZone === undefined ? {} : { clientTimeZone }),
       ...(principal === undefined ? {} : { principal }),
     }
-    return this.commands.prompt(request, source, this.bindCommandAdmission(request, signal))
+    if (request.mode === 'reconcile') {
+      if (!/^v1:[a-f0-9]{64}$/.test(request.requestProof)) {
+        throw new RemoteError('gateway/bad-request', 'invalid original request proof', {})
+      }
+      return this.commands.reconcilePrompt(request, source, this.bindCommandAdmission(request, signal), signal)
+    }
+    return this.commands.prompt(request, source, this.bindCommandAdmission(request, signal), signal)
   }
 
   /**
