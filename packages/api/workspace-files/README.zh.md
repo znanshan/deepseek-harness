@@ -11,6 +11,8 @@ kind: "package-reference"
 
 使用本包可从 Web Client 预览 Session 文件系统允许读取的文件。它按页读取 UTF-8 文本、按有界窗口或完整文件读取原始字节、从基文件目录解析关联文件，并报告文件元数据。可以跟随一个文件或一个目录直接子项的变化。可以按名称或相对路径搜索工作区条目。文件读取和监听可以指向工作区外路径；目录列举、搜索和目录监听仍限定于工作区。本服务不提供修改操作。
 
+受限非 Owner 调用区别于普通 Desktop：仅已附着普通 Session 经独立工作区 scope 与实际打开根/文件对象准入后可用 stat、有界 `readBytes` 或文本预览。文本预览先在 `maxFileBytes` 范围内读取完整文件，再裁剪有界页。该受限路径不接纳 cold、baseFile、list、search、changes，也不回退普通路径读取。
+
 ## 目录
 
 - [使用本包](#use-this-package)

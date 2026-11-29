@@ -50,6 +50,18 @@ export type {
   FsWriteOutcome,
 } from './types.ts'
 
+/** Bounded content request against an admitted opened file, or metadata only. */
+export type FsAdmittedRead = { kind: 'whole'; maxBytes: number } | { kind: 'range'; offset: number; length: number } | { kind: 'stat' }
+
+/** Actual backend-owned objects, not wire paths or a permission grant. */
+export interface FsOpenedFile {
+  readonly root: FsTarget
+  readonly target: FsTarget
+  readonly rootIdentity: string
+  readonly fileIdentity: string
+  readonly info: Readonly<FsInfo>
+}
+
 declare module '@deepseek-ai/cordis' {
   interface Context {
     fs: FileSystem
@@ -258,6 +270,26 @@ export abstract class FileSystem extends Service {
    * @returns the window's bytes, at most `length` long.
    */
   abstract readByteRange(target: FsTarget, range: { offset: number; length: number }, signal?: AbortSignal): Promise<Uint8Array>
+
+  /**
+   * Read from the same regular file object admitted under an explicit trusted root.
+   * The caller supplies the root and a synchronous trusted object decision.
+   * Providers without physical-object admission MUST reject, never fall back to path I/O.
+   * Metadata versions from this read are not mutation guards.
+   * @param root - deployment-authorized resolved directory, never a wire-supplied root.
+   * @param target - resolved candidate file.
+   * @param request - whole, range, or metadata-only bounded request.
+   * @param admit - trusted synchronous actual-object decision.
+   * @param signal - cancellation.
+   * @returns admitted metadata and bounded bytes.
+   */
+  async readAdmittedFile(
+    root: FsTarget, target: FsTarget, request: FsAdmittedRead,
+    admit: (opened: FsOpenedFile) => boolean, signal?: AbortSignal,
+  ): Promise<{ info: FsInfo; data: Uint8Array }> {
+    void root; void target; void request; void admit; void signal
+    throw new FsError('opened-file admission is unsupported', 'FS_PERMISSION_DENIED')
+  }
 
   /**
    * List direct children of a directory in stable name order. Returns resolved

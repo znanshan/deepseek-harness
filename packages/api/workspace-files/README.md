@@ -11,6 +11,8 @@ English | [中文](README.zh.md)
 
 Use this package to preview files readable through a Session's filesystem from the web client. It reads UTF-8 text by page, reads bounded byte windows or complete files, resolves related files from a base file's directory, and reports file metadata. Follow changes to a file or a directory's direct entries. Search the workspace for entries by name or relative path. File reads and watches may target paths outside the workspace; directory listing, search, and directory watches remain workspace-scoped. The service exposes no mutation operation.
 
+Qualified non-owner calls differ from ordinary Desktop reads: only a live ordinary Session with an independently admitted workspace scope and opened root/file object can use stat, bounded `readBytes` or text preview. Text preview reads a complete file within `maxFileBytes` before cutting the bounded page. Cold reads, baseFile, list, search and changes are not admitted by this restricted path; no ordinary path I/O fallback is used.
+
 ## Table of Contents
 
 - [Use this package](#use-this-package)
