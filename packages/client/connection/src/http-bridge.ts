@@ -97,10 +97,13 @@ export async function bridge(
   const response = await apiHandler.fetch(request, peer)
   const requestUnread = bodyMode === 'streaming' && !req.readableEnded
   const responseHeaders = Object.fromEntries(response.headers.entries())
+  // Node owns closing this HTTP connection after the response finishes.
+  // Destroying the request after end() would abort the same socket while a
+  // response wrapper (such as gzip) is still flushing asynchronously.
+  // Do not drain the rejected upload or keep its connection reusable.
   res.writeHead(response.status, requestUnread ? { ...responseHeaders, connection: 'close' } : responseHeaders)
   if (response.body === null) {
     res.end()
-    if (requestUnread) req.destroy()
     return
   }
   for await (const chunk of response.body) {
@@ -123,5 +126,4 @@ export async function bridge(
     }
   }
   res.end()
-  if (requestUnread) req.destroy()
 }

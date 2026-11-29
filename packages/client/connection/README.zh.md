@@ -54,7 +54,7 @@ HTTPS cookie 名称与签名 audience 包含 `https:` scheme，因此即使 host
 
 启动器提供 `ctx.appReady` 时，已认证的共享 HTTP 请求在启动成功提交前返回 503，不进入 waterfall 或请求体传输；未认证请求仍由原认证边界拒绝。`/connect` 的认证交换保持不变。
 
-通过认证的共享 HTTP 请求在传输请求体之前经过 `connection/request` waterfall。监听器可以拒绝新请求，或等待 `next()` 直到响应完成；释放所属 fiber 会移除准入行为。Desktop 使用此扩展点，在已批准的安装期间锁住新的 API 工作，而不取消已接纳的工作。客户端断开会中止处理函数的信号；桥接器停止写入 socket，并排空剩余响应块。WebSocket 流仍由 API Gateway 负责。
+通过认证的共享 HTTP 请求在传输请求体之前经过 `connection/request` waterfall。监听器可以拒绝新请求，或等待 `next()` 直到响应完成；释放所属 fiber 会移除准入行为。Desktop 使用此扩展点，在已批准的安装期间锁住新的 API 工作，而不取消已接纳的工作。客户端断开会中止处理函数的信号；桥接器停止写入 socket，并排空剩余响应块。流式路由在请求体尚未读完时返回，桥接器以 `Connection: close` 禁止复用该 HTTP 连接，由 HTTP 服务在响应（含压缩）结算后关闭连接；不等待上传结束，也不在响应发送前销毁未读上传。WebSocket 流仍由 API Gateway 负责。
 
 <a id="connection-generation"></a>
 ## Connection generation
