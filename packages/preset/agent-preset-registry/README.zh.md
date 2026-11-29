@@ -47,6 +47,8 @@ Web 内置定义来自 `dsh-web-app` bundle。定义使用普通插件行；注�
 
 注册表不写入任何声明。`read` Remote 把一条声明的子插件列表按 entry-list YAML 方言（含 `!!js` 条件）渲染回来，供客户端展示 preset 的组成；没有任何接口接受 YAML 写回。新建 preset 或覆盖内置 preset 都是 bundle 补丁：插入一行 `@deepseek-ai/dsh-agent-preset`，或按该行 id 写覆盖补丁，再用 `plugin_manager` 安装到 profile；创造模式在对话中编写这类 bundle。
 
+对非 owner 的 Remote 调用方，`agentPresets/list` 需要全局 action，且只返回在 `agentPreset` 资源上逐项获准该 action 的健康声明。`read` 需要精确 preset 上独立的读取 action；`select` 需要 Session 与目标 preset 上独立的选择 action。等待声明就绪后、改变 scope 前再次检查准入。可信 Host 操作及 owner 读取保留完整注册表和诊断信息。
+
 <a id="understand-the-implementation"></a>
 ## 理解实现
 

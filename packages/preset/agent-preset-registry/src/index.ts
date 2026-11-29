@@ -2,7 +2,8 @@
 import type { ProjectionHandle } from '@deepseek-ai/dsh-session-projection'
 import { Context, Service } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
-import { Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
+import { Remote, RemoteError, TypertRemoteService, principalOf, remoteErrorOf } from '@deepseek-ai/dsh-typert-protocol'
+import type {} from '@deepseek-ai/dsh-api-remote-access'
 import { bindScopeParent, createScope, scopeOf, scopeParentOf, type Scope, type ScopeKey, type ScopeParentBinding } from '@deepseek-ai/dsh-scope'
 import { entryListSchema } from '@deepseek-ai/cordis-plugin-include'
 import { dump } from 'js-yaml'
@@ -210,7 +211,11 @@ export class AgentPresetRegistry extends TypertRemoteService {
   @Remote('list')
   async remoteExportList(): Promise<AgentPresetRoster> {
     const defaultId = this.defaultId
-    return { presets: (await this.list()).map(row => ({ ...row, isDefault: row.id === defaultId })) }
+    const restricted = principalOf(this.ctx.invocation) !== undefined
+    const rows = await this.list()
+    return { presets: rows.filter(row => !restricted
+      || (row.broken === undefined && this.ctx.get('remoteAccess')?.allows({ kind: 'agentPreset', id: row.id }) === true))
+      .map(row => ({ ...row, isDefault: row.id === defaultId })) }
   }
 
   /** Resolve an identity without starting an Agent.
@@ -230,12 +235,12 @@ export class AgentPresetRegistry extends TypertRemoteService {
    * @param agentPreset Preset identity.
    * @returns The declared composition beside its published metadata.
    */
-  @Remote('read')
+  @Remote({ name: 'read', resources: { agentPreset: id => id } })
   readDocument(agentPreset: string): Promise<AgentPresetDocument> {
     const record = this.definitions.get(agentPreset)
     if (record === undefined) {
       return Promise.reject(new RemoteError('agent-preset/not-found', `Unknown agent preset: ${agentPreset}`,
-        { agentPreset, available: [...this.definitions.keys()] }))
+        { agentPreset, available: principalOf(this.ctx.invocation) === undefined ? [...this.definitions.keys()] : [] }))
     }
     const { id, name, description, plugins } = record.config
     // The Loader's own dialect, so `!!js` conditions read as declared rather than as expression objects.
@@ -263,19 +268,21 @@ export class AgentPresetRegistry extends TypertRemoteService {
     }
   }
 
-  private async bind(ctx: Context, generation: Generation): Promise<void> {
+  private bind(ctx: Context, generation: Generation): Promise<void> {
     const key = scopeOf(ctx)
     if (key === undefined) throw new Error('Agent preset binding requires a scoped context')
     const binding = this.bindings.get(key)
-    if (binding?.generation === generation) return
+    if (binding?.generation === generation) return Promise.resolve()
     if (binding !== undefined) {
       binding.parent.rebind(generation.key)
       const old = binding.generation
       generation.users++
       binding.generation = generation
       old.users--
-      await this.collect(old)
-    } else this.join(ctx, key, generation)
+      return this.collect(old)
+    }
+    this.join(ctx, key, generation)
+    return Promise.resolve()
   }
 
   private join(ctx: Context, key: ScopeKey, generation: Generation): void {
@@ -361,19 +368,66 @@ export class AgentPresetRegistry extends TypertRemoteService {
    * @param agentPreset Requested identity.
    * @returns Committed preset identity.
    */
-  @Remote('select')
+  @Remote({ name: 'select', resources: { agentPreset: (_agent, id) => id } })
   async select(agent: Agent, agentPreset: string): Promise<string> {
-    const turn = (this.switches.get(agent.id) ?? Promise.resolve()).then(async () => {
+    const invocation = this.ctx.invocation
+    const principal = principalOf(invocation)
+    const action = invocation === undefined ? 'agentPresets/select'
+      : `${invocation.request.namespace}/${invocation.request.method}` as const
+    const deny = () => new RemoteError('remote-access/denied', 'Preset selection is unavailable', { action, reason: 'no-allow' })
+    const admit = (): void => {
+      if (principal === undefined || invocation === undefined) return
+      if (this.ctx.get('remoteAccess')?.decide({
+        principal, action, resources: [{ kind: 'session', id: agent.id }, { kind: 'agentPreset', id: agentPreset }],
+        args: invocation.request.args,
+      }).kind !== 'allow') throw deny()
+    }
+    try {
+      return await this.selectWithAdmission(agent, agentPreset, admit)
+    } catch (error) {
+      const code = remoteErrorOf(error)?.code
+      if (principal !== undefined && (code === 'agent-preset/not-found' || code === 'agent-preset/invalid')) throw deny()
+      throw error
+    }
+  }
+
+  /**
+   * Select a blank Agent's preset as part of a trusted compound Host command.
+   * @param agent - target Agent.
+   * @param agentPreset - destination preset.
+   * @param admit - synchronous Host authorization, rechecked in the serialized switch and before the actual rebind.
+   * @returns committed identity.
+   */
+  async selectWithAdmission(agent: Agent, agentPreset: string, admit: () => void): Promise<string> {
+    const requireBlank = (): void => {
       const boundary = this.owner.agents.turnBoundaryOf(agent.session)
       if (boundary.openTurnStartSeq !== null || boundary.lastTurn > 0) {
         throw new RemoteError('agent-preset/locked', 'This session has already started', { sessionId: agent.id, agentPreset })
       }
+    }
+    const turn = (this.switches.get(agent.id) ?? Promise.resolve()).then(async () => {
+      admit()
+      requireBlank()
       const current = this.definitions.get(agentPreset)?.generation
       if (current !== undefined && this.generationFor(agent.ctx) === current
         && this.agentPresetProjectionHandle.stateOf(agent.session) === agentPreset) return agentPreset
-      const preset = await this.recompose(agent.ctx, agentPreset)
-      agent.session.append('agent-preset/selected', { agentPreset: preset.id })
-      return preset.id
+      const generation = await this.retain(agentPreset)
+      try {
+        // Retaining a declaration may wait for its Loader; check again before
+        // the actual scope rebind and durable selection.
+        admit()
+        requireBlank()
+        const cleanup = this.bind(agent.ctx, generation)
+        const id = generation.mount.presetId
+        agent.session.append('agent-preset/selected', { agentPreset: id })
+        await cleanup
+        try { this.owner.emit('tools/change') }
+        catch (error) { this.owner.logger.warn(`Preset tools observer: ${String(error)}`) }
+        return id
+      } finally {
+        generation.users--
+        await this.collect(generation)
+      }
     })
     const guard = turn.catch(() => undefined)
     this.switches.set(agent.id, guard)

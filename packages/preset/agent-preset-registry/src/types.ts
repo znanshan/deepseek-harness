@@ -1,5 +1,6 @@
 /** Client-safe payloads and event declarations owned by the agent-preset domain. */
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
+import type { TypertResource } from '@deepseek-ai/dsh-typert-protocol'
 
 
 /**
@@ -37,6 +38,10 @@ export interface AgentPresetDocument {
 }
 
 declare module '@deepseek-ai/dsh-typert-protocol' {
+  interface TypertResourceMap {
+    /** One declared Agent preset, independently of the roster. */
+    agentPreset: TypertResource<string>
+  }
   interface RemoteErrorDetailsMap {
     /** No declaration supplies the requested identity. */
     'agent-preset/not-found': { readonly agentPreset: string; readonly available: readonly string[] }
