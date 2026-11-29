@@ -24,7 +24,7 @@ import type { Session, SessionEvent, SessionHeader, SessionId, UserMessage } fro
 import { SessionQueryError, type SessionObservation } from '@deepseek-ai/dsh-session-query'
 import { SessionTitleInvalidError } from '@deepseek-ai/dsh-session-title'
 import { assertNever } from '@deepseek-ai/dsh-util-values'
-import { RemoteError, remoteErrorOf } from '@deepseek-ai/dsh-typert-protocol'
+import { RemoteError, remoteErrorOf, type RemoteAccessResource } from '@deepseek-ai/dsh-typert-protocol'
 import type { Workspace } from '@deepseek-ai/dsh-workspace'
 import {
   ApiSessionAgentController,
@@ -228,9 +228,12 @@ export class SessionCommandController {
    * `atSeq` is the inclusive cut; an omitted value selects the latest
    * completed-turn prefix. An open cut receives synthetic fork closers.
    * @param request - source Session and optional exact event boundary.
+   * @param admit - Host-owned authorization of the concrete fork resources.
    * @returns the new Session identity.
    */
-  async fork(request: SessionForkRequest): Promise<SessionForkValue> {
+  async fork(request: SessionForkRequest, admit?: (resources: readonly RemoteAccessResource[]) => void): Promise<SessionForkValue> {
+    const resources: RemoteAccessResource[] = [{ kind: 'session', id: request.sessionId }, { kind: 'global' }]
+    admit?.(resources)
     let atSeq: ReturnType<typeof SessionSeq> | undefined
     try {
       atSeq = request.atSeq === undefined ? undefined : SessionSeq(request.atSeq)
@@ -254,6 +257,16 @@ export class SessionCommandController {
       )
     }
     using source = observed
+    // Pin the inherited (or current default) preset on this exact observation.
+    let presetId = this.agents.presetForObservation(source)
+    if (admit !== undefined) {
+      presetId ??= this.ctx.get('agentPresets')?.defaultId
+      if (presetId === undefined) {
+        throw new RemoteError('remote-access/denied', 'Fork is unavailable', { action: 'session/fork', reason: 'no-allow' })
+      }
+      resources.push({ kind: 'agentPreset', id: presetId })
+      admit(resources)
+    }
     const boundary = atSeq ?? latestCompletedPrefixBoundary(source.events)
     if (boundary === undefined || source.events[boundary]?.seq !== boundary) {
       throw new RemoteError(
@@ -276,7 +289,15 @@ export class SessionCommandController {
       )
     }
     const childId = brandString<SessionId>(`session-${randomUUID()}`)
-    const composition = await this.agents.composeAgent(this.agents.presetForObservation(source))
+    const composition = await this.agents.composeAgent(presetId, admit !== undefined)
+    if (admit !== undefined) {
+      if (composition.agentPreset !== presetId) {
+        throw new RemoteError('remote-access/denied', 'Fork is unavailable', { action: 'session/fork', reason: 'no-allow' })
+      }
+      // AgentLoop creates the durable identity and seed before setup. This is
+      // the last admission boundary before that irreversible creation effect.
+      admit(resources)
+    }
     try {
       const { provider, model } = this.ctx.agentDefaultModel.currentSelection()
       await this.ctx.agents.create({

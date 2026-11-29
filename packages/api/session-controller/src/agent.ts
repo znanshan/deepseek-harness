@@ -304,7 +304,9 @@ export class ApiSessionAgentController {
       return { setup: (agentCtx) => { installModelSelection(agentCtx) } }
     }
     const resolved = await presets.resolve(presetId)
-    if (requireHealthy && resolved.broken !== undefined) this.creationDenied()
+    if (requireHealthy && resolved.broken !== undefined) {
+      throw new RemoteError('agent-preset/invalid', 'Preset is unavailable', { agentPreset: resolved.id, reason: 'activation failed' })
+    }
     const resolvedId = resolved.id
     return {
       agentPreset: resolvedId,

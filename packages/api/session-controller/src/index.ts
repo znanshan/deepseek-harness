@@ -1,6 +1,7 @@
 /** Session Remote owner: cold reads, explicit Agent commands, and live control state. */
 
 import { hostname } from 'node:os'
+import { hasSessionImage } from './session-image.ts'
 import { resolve } from 'node:path'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-fs'
@@ -485,15 +486,34 @@ export class SessionController extends TypertRemoteService {
    */
   @Remote('fork')
   async fork(request: SessionForkRequest): Promise<SessionForkValue> {
-    if (request.allowMigration === false && this.ctx.sessions.get(request.sessionId) === undefined) {
+    const invocation = this.ctx.invocation
+    const principal = principalOf(invocation)
+    const refuse = (): never => {
+      throw new RemoteError('remote-access/denied', 'Fork is unavailable', { action: 'session/fork', reason: 'no-allow' })
+    }
+    const admit = principal === undefined || invocation === undefined ? undefined : (resources: readonly RemoteAccessResource[]): void => {
+      invocation.signal.throwIfAborted()
+      if (this.ctx.remoteAccess.decide({
+        principal, action: 'session/fork', resources, args: invocation.request.args,
+      }).kind !== 'allow') refuse()
+    }
+    admit?.([{ kind: 'session', id: request.sessionId }, { kind: 'global' }])
+    if ((request.allowMigration === false || admit !== undefined) && this.ctx.sessions.get(request.sessionId) === undefined) {
       const stored = await this.ctx.get('sessionPersistence')?.stat(request.sessionId)
       if (stored?.formatStatus === 'migration-required' && this.ctx.sessions.get(request.sessionId) === undefined) {
+        if (admit !== undefined) return refuse()
         throw new RemoteError('session/migration-required', 'Open the source Session to complete migration before forking', {
           sessionId: request.sessionId,
         })
       }
     }
-    return this.commands.fork(request)
+    try {
+      return await this.commands.fork(request, admit)
+    } catch (error) {
+      const code = remoteErrorOf(error)?.code
+      if (admit !== undefined && (code === 'agent-preset/not-found' || code === 'agent-preset/invalid')) return refuse()
+      throw error
+    }
   }
 
   /**
@@ -530,13 +550,47 @@ export class SessionController extends TypertRemoteService {
   }
 
   /**
-   * Read one image from the attachment store after gateway authorization.
-   * @param request - image reference and gateway permission scope; Session existence is not checked.
+   * Read one image after gateway authorization and, for a non-owner, exact Session occurrence admission.
+   * @param request - image reference and Session resource scope.
    * @returns the durable attachment reference and base64-encoded bytes.
    */
   @Remote('attachment')
-  attachment(request: SessionAttachmentRequest): Promise<SessionAttachmentValue> {
-    return this.commands.attachment(request)
+  async attachment(request: SessionAttachmentRequest): Promise<SessionAttachmentValue> {
+    const invocation = this.ctx.invocation
+    const principal = principalOf(invocation)
+    if (principal === undefined || invocation === undefined) return this.commands.attachment(request)
+    const refuse = (): never => {
+      throw new RemoteError('remote-access/denied', 'Image is unavailable', { action: 'session/attachment', reason: 'no-allow' })
+    }
+    const admit = (): void => {
+      if (this.ctx.remoteAccess.decide({
+        principal, action: 'session/attachment', resources: [{ kind: 'session', id: request.sessionId }],
+        args: invocation.request.args,
+      }).kind !== 'allow') refuse()
+      invocation.signal.throwIfAborted()
+    }
+    admit()
+    // A restricted image read must not migrate a legacy Session as a side effect.
+    const visible = await (async () => {
+      try {
+        if (this.ctx.sessions.get(request.sessionId) === undefined) {
+          const stored = await this.ctx.get('sessionPersistence')?.stat(request.sessionId)
+          if (stored?.formatStatus === 'migration-required' && this.ctx.sessions.get(request.sessionId) === undefined) return false
+        }
+        admit()
+        using observed = await this.ctx.sessionQuery.observeSession(request.sessionId, {
+          signal: invocation.signal, projectionMode: 'none',
+        })
+        return hasSessionImage(observed.events, request.attachment)
+      } catch {
+        return false
+      }
+    })()
+    admit()
+    if (!visible) return refuse()
+    const value = await this.commands.attachment(request)
+    admit()
+    return value
   }
 
   /**

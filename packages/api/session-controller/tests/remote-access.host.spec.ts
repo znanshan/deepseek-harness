@@ -269,32 +269,50 @@ describe('Session Controller access', () => {
     ])
   })
 
-  it('keeps gateway permission checks while allowing an image referenced only by another Session', async () => {
-    const { ctx, hidden } = await harness()
+  it('requires a durable image occurrence in the authorized Session, including queued input, and rechecks revocation', async () => {
+    const { ctx, shared, hidden, as } = await harness()
     await ctx.plugin(TypertGatewayService)
     const bindings = guestPolicy(ctx)
     const ref = {
       attachmentId: AttachmentId(`sha256:${'ab'.repeat(32)}`),
       mediaType: 'image/png' as const, bytes: 2, width: 1, height: 1,
     }
+    const queued = { ...ref, attachmentId: AttachmentId(`sha256:${'cd'.repeat(32)}`) }
+    const absent = { ...ref, attachmentId: AttachmentId(`sha256:${'ef'.repeat(32)}`) }
     hidden.session.append('user/message', createUserMessage({
       content: [{ type: 'image', attachment: ref }], source: { kind: 'user' },
     }), { surfaceOp: 'append' })
-    const readImage = vi.fn(() => Promise.resolve({ ref, data: Uint8Array.of(1, 2) }))
+    const readImage = vi.fn(async (attachment: typeof ref) => ({ ref: attachment, data: Uint8Array.of(1, 2) }))
     ctx.attachments.readImage = readImage
-    const read = (sessionId: SessionId): Promise<unknown> => guestCall(ctx, 'attachment', {
-      request: { sessionId, attachment: ref },
+    const read = (sessionId: SessionId, attachment = ref): Promise<unknown> => guestCall(ctx, 'attachment', {
+      request: { sessionId, attachment },
     })
     await expect(read(SHARED)).rejects.toMatchObject({ code: 'remote-access/denied' })
     expect(readImage).not.toHaveBeenCalled()
-    bindings.push({
-      role: { name: 'test:attachment-reader', resource: 'session', actions: ['session/attachment'] },
-      resource: { kind: 'session', id: SHARED },
-    })
-    await expect(read(SHARED)).resolves.toEqual({ attachment: ref, data: 'AQI=' })
-    expect(readImage).toHaveBeenCalledExactlyOnceWith(ref)
+    const role = { name: 'test:attachment-reader', resource: 'session', actions: ['session/attachment'] } as const
+    bindings.push({ role, resource: { kind: 'session', id: SHARED } })
+    await expect(read(SHARED)).rejects.toMatchObject({ code: 'remote-access/denied' })
     await expect(read(PRIVATE)).rejects.toMatchObject({ code: 'remote-access/denied' })
-    expect(readImage).toHaveBeenCalledTimes(1)
+    await expect(read(SHARED, absent)).rejects.toMatchObject({ code: 'remote-access/denied' })
+    expect(readImage).not.toHaveBeenCalled()
+    shared.inbox.append('next-turn', createUserMessage({
+      content: [{ type: 'image', attachment: queued }], source: { kind: 'user' },
+    }))
+    await expect(read(SHARED, queued)).resolves.toEqual({ attachment: queued, data: 'AQI=' })
+    shared.session.append('user/message', createUserMessage({
+      content: [{ type: 'image', attachment: ref }], source: { kind: 'user' },
+    }), { surfaceOp: 'append' })
+    await expect(read(SHARED)).resolves.toEqual({ attachment: ref, data: 'AQI=' })
+    bindings.push({ role, resource: { kind: 'session', id: SessionId('absent-session') } })
+    await expect(read(SessionId('absent-session'))).rejects.toMatchObject({ code: 'remote-access/denied' })
+    expect(readImage).toHaveBeenCalledTimes(2)
+    readImage.mockImplementationOnce(async (attachment) => {
+      bindings.splice(0)
+      return { ref: attachment, data: Uint8Array.of(1, 2) }
+    })
+    await expect(read(SHARED)).rejects.toMatchObject({ code: 'remote-access/denied' })
+    await expect(as(OWNER, 'attachment').sessionController.attachment({ sessionId: SHARED, attachment: absent }))
+      .resolves.toEqual({ attachment: absent, data: 'AQI=' })
   })
 
   it('lets a non-owner read projections only in a Session its Session role names', async () => {
