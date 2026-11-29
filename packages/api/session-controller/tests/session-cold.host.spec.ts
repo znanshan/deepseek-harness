@@ -176,6 +176,35 @@ describe('sessions.list cold merge', () => {
     expect(inspect).not.toHaveBeenCalled()
   })
 
+  it('serves history for an attached Session without cwd', async () => {
+    const ctx = new Context()
+    await ctx.plugin(SessionStore)
+    await ctx.plugin(AgentRegistry)
+    const session = ctx.sessions.create(sid('attached-no-cwd'), { meta: { createdAt: 100 } })
+    session.append('user/message', createUserMessage({
+      content: [{ type: 'text', text: 'internal standing session' }],
+      source: { kind: 'plugin', plugin: 'standing-session-test' },
+    }), { surfaceOp: 'append' })
+    const remote = createSessionTestRemote(ctx, {
+      defaultModelSelection: () => ({ provider: 'p', model: 'm' }), cwd: '/tmp',
+    })
+
+    const listed = await remote.list(request({}))
+    if (!listed.ok) throw new Error('list failed')
+    expect(listed.value.items).toEqual([
+      expect.objectContaining({ sessionId: session.id }),
+    ])
+
+    const response = await remote.page({
+      address: { kind: 'session', sessionId: session.id },
+      throughSeq: session.snapshotEvents().at(-1)?.seq ?? -1,
+    })
+    expect(response.ok).toBe(true)
+    if (!response.ok) throw new Error(response.error.message)
+    expect(JSON.stringify(response.value.records)).toContain('internal standing session')
+    await ctx.fiber.dispose()
+  })
+
 })
 
 describe('attached updatedAt tracks human prompts', () => {

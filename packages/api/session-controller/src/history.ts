@@ -249,7 +249,7 @@ export class SessionHistoryController {
         signal,
         projectionMode: withProjections || address.kind === 'subagent' ? 'all' : 'none',
       })
-      if (observation.header.cwd === undefined) {
+      if (observation.header.cwd === undefined && this.ctx.sessions.get(sessionId) === undefined) {
         observation[Symbol.dispose]()
         rejectNotFound(address)
       }

@@ -13,6 +13,12 @@ import SessionStore, {
 } from '@deepseek-ai/dsh-session'
 import type { CreateSessionOptions, SessionEventType, SessionHeader, SessionSurface } from '@deepseek-ai/dsh-session'
 
+declare module '@deepseek-ai/dsh-session' {
+  interface SessionEventMap {
+    'fixture/ignorable-info': { readonly value: string }
+  }
+}
+
 describe('Session', () => {
   it('exposes one stable readonly surface view', () => {
     const session = Session.create(SessionId('surface-view'))
@@ -1243,6 +1249,18 @@ describe('Session', () => {
       { ...base, ignorable: true } as SessionEvent,
     ])
     expect(marked.snapshotEvents()[0]?.ignorable).toBe(true)
+  })
+
+  it('lets an external log-only event explicitly opt into the ignorable envelope contract', () => {
+    const session = Session.create(SessionId('external-ignorable-writer'))
+    const appended = session.append('fixture/ignorable-info', { value: 'retained' }, { ignorable: true })
+
+    expect(appended).toMatchObject({
+      type: 'fixture/ignorable-info',
+      data: { value: 'retained' },
+      ignorable: true,
+    })
+    expect(session.snapshotEvents()[0]?.ignorable).toBe(true)
   })
 })
 
