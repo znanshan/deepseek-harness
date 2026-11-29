@@ -119,7 +119,10 @@ export class ApiSessionAgentController {
   private readonly imageAdmissionChains = new WeakMap<Agent, Promise<void>>()
 
   /** @param ctx - Host context carrying Agent, model, persistence, and Typert services. */
-  constructor(private readonly ctx: Context) {}
+  constructor(
+    private readonly ctx: Context,
+    private readonly protectedHeadPresetIds: ReadonlySet<string> = new Set(),
+  ) {}
 
   /**
    * Configure Session and Agent lookups for Typert.
@@ -312,7 +315,7 @@ export class ApiSessionAgentController {
     }
     return (await this.ctx.agents.resume({
       resumeSessionId: sessionId,
-      agentOptions: this.agentOptions(),
+      agentOptions: this.agentOptions(sessionId, composition.agentPreset),
       setup: composition.setup,
     })).agent
   }
@@ -366,7 +369,7 @@ export class ApiSessionAgentController {
     try {
       return (await this.ctx.agents.resume({
         resumeSessionId: sessionId,
-        agentOptions: this.agentOptions(),
+        agentOptions: this.agentOptions(sessionId, composition.agentPreset),
         setup: this.reuseSetup(composition),
       })).agent
     } catch (error: unknown) {
@@ -441,7 +444,7 @@ export class ApiSessionAgentController {
     }
     return (await this.ctx.agents.create({
       sessionId,
-      agentOptions: this.agentOptions(),
+      agentOptions: this.agentOptions(sessionId, composition.agentPreset),
       meta: {
         cwd,
         ...(composition.agentPreset === undefined ? {} : { agentPreset: composition.agentPreset }),
@@ -450,13 +453,24 @@ export class ApiSessionAgentController {
     })).agent
   }
 
-  private agentOptions(): AgentOptions {
+  private agentOptions(sessionId: SessionId, initialPresetId?: string): AgentOptions {
     const defaults = this.ctx.agentDefaultModel
+    const reserveInitialSystemHead = () => {
+      if (this.protectedHeadPresetIds.size === 0) return false
+      const session = this.ctx.sessions.get(sessionId)
+      const presetId = session === undefined ? initialPresetId : this.presetForSession(session)
+      return presetId !== undefined && this.protectedHeadPresetIds.has(presetId)
+    }
     // A Session that records no selection or request follows default changes.
     return {
       get provider() { return defaults.currentSelection().provider },
       get model() { return defaults.currentSelection().model },
       get reasoningEffort() { return defaults.currentSelection().reasoningEffort },
+      // Read the committed live selection at turn start: blank sessions can
+      // change preset through either session.create or agentPresets.select.
+      get reserveInitialSystemHead() {
+        return reserveInitialSystemHead()
+      },
     }
   }
 

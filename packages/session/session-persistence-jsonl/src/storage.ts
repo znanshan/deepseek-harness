@@ -31,6 +31,7 @@ import type {
   SessionHandleReadResult,
 } from '@deepseek-ai/dsh-session-persistence'
 import type { SessionWriteLease } from './lease.ts'
+import { admitV4PreStepSystemHead } from '@deepseek-ai/dsh-session-format-v3-to-v4'
 
 /** Maximum intentional wait before a routed live session batch starts writing. */
 export const LIVE_WRITE_BATCH_MAX_DELAY_MS = 200
@@ -321,6 +322,21 @@ export class JsonlSessionHandle implements SessionHandle {
     if (batch.length === 0) return
     await this.ensureLease()
     assertContiguous(this.id, batch, this.state.cursor)
+    if (batch.some(event => event.type === 'system/message' && event.data.step === 0)) {
+      let prefix = this.state.primed?.events
+      if (prefix === undefined && this.state.materialized) {
+        const path = await this.storage.resolveCurrentLog(this.id)
+        if (path === undefined) throw new SessionPersistenceNotFoundError(this.id)
+        prefix = (await this.storage.readStoredLog(path, this.id)).events
+      }
+      prefix ??= []
+      if (prefix.length !== this.state.cursor) throw new Error('pre-step system head: stored prefix differs from the writer cursor')
+      for (const [index, candidate] of batch.entries()) {
+        if (candidate.type === 'system/message' && candidate.data.step === 0) {
+          admitV4PreStepSystemHead(candidate, [...prefix, ...batch.slice(0, index)])
+        }
+      }
+    }
     // Commit any pending torn-tail repair first, clearing each step's state
     // only once it lands so a failed step retries on the next mutation:
     // truncate the torn bytes, then durably rewrite the complete events

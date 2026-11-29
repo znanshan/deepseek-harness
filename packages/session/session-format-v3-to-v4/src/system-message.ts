@@ -7,6 +7,34 @@ function record(value: unknown, subject: string): Readonly<Record<string, unknow
   return value
 }
 
+/** Admit the only native system event that does not name an actual model step.
+ * @param row - logical candidate event.
+ * @param prefix - all earlier logical events, including the recovered prefix.
+ * @returns Whether this is the admitted empty first system head.
+ */
+export function admitV4PreStepSystemHead(
+  row: { readonly type: string; readonly data: unknown },
+  prefix: readonly { readonly type: string; readonly data: unknown; readonly surfaceOp?: unknown }[],
+): boolean {
+  if (row.type !== 'system/message' || !isSessionFormatJsonObject(row.data) || row.data['step'] !== 0) return false
+  assertV4SystemMessageFields(row)
+  let opened = false
+  for (const event of prefix) {
+    if (event.type === 'turn/start') {
+      if (opened || !isSessionFormatJsonObject(event.data) || event.data['turn'] !== 1) {
+        throw new SessionFormatError('pre-step system head must precede all model steps and surface messages in turn 1')
+      }
+      opened = true
+    } else if (event.type === 'turn/end' || event.type === 'step/start' || event.type === 'step/end'
+      || event.type === 'system/message' || event.type === 'user/message' || event.type === 'developer/message'
+      || event.type === 'assistant/message' || event.type === 'tool/result' || event.surfaceOp !== undefined) {
+      throw new SessionFormatError('pre-step system head must precede all model steps and surface messages in turn 1')
+    }
+  }
+  if (!opened) throw new SessionFormatError('pre-step system head requires the open first turn')
+  return true
+}
+
 function string(value: unknown, subject: string, nonempty = false): void {
   if (typeof value !== 'string' || nonempty && value.length === 0) throw new SessionFormatError(`format v4 ${subject} requires a string${nonempty ? ' with content' : ''}`)
 }
@@ -38,12 +66,19 @@ export function assertV4SystemMessageFields(row: unknown): void {
   if (!isSessionFormatJsonObject(row) || row['type'] !== 'system/message') return
   const data = record(row['data'], 'system/message data')
   positive(data['turn'], 'system/message turn')
-  positive(data['step'], 'system/message step')
+  const step = sessionFormatCount(data['step'], 'system/message step')
   const message = record(data['message'], 'system message')
   string(message['id'], 'system message id', true)
   if (message['role'] !== 'system') throw new SessionFormatError('format v4 system message requires system role')
   const content = message['content']
   if (!Array.isArray(content)) throw new SessionFormatError('format v4 system message requires content array')
+  if (step === 0) {
+    const source = record(message['source'], 'system head source')
+    if (data['turn'] !== 1 || row['surfaceOp'] !== 'append'
+      || source['kind'] !== 'system-prompt' || content.length !== 0) {
+      throw new SessionFormatError('format v4 pre-step system head must be empty, first-turn, and append-only')
+    }
+  }
   for (const value of content) {
     const block = record(value, 'system content block')
     string(block['type'], 'system content type', true)

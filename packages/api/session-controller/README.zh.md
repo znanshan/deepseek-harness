@@ -105,6 +105,7 @@ GUI 模型选择要求确切提供方／模型对出现在可用目录中；不�
 |---|---:|---|
 | `nativeOpen` | 平台探测 | 是否能把 Session 工作区路径交给原生桌面打开器 |
 | `listWorkSliceMs` | `16` | 列表工作时间片，单位为毫秒，取正整数；在完整条目之间检查 |
+| `reserveInitialSystemHeadPresets` | `[]` | Host 配置的 preset ID；其首轮预留空保护系统节点。依据轮次开始时已提交的 preset 选择，包括空白 Session 的切换。不属于 Remote 请求字段。 |
 
 生成的[配置目录](../../../docs/config-catalog.zh.md#deepseek-aidsh-api-session-controller)是所有受支持字段及其 JSDoc 的完整来源。
 

@@ -105,6 +105,7 @@ A successful `selectModel` response acknowledges the recorded Session selection 
 |---|---:|---|
 | `nativeOpen` | platform-detected | Whether Session workspace paths can be handed to a native desktop opener |
 | `listWorkSliceMs` | `16` | Positive integral list-work time slice in milliseconds; checks occur between complete rows |
+| `reserveInitialSystemHeadPresets` | `[]` | Host-owned preset IDs whose first turn reserves an empty protected system head. Uses the committed preset selection at turn start, including a change while the Session is blank. Not a Remote request field. |
 
 The generated [configuration catalog](../../../docs/config-catalog.md#deepseek-aidsh-api-session-controller) is the exhaustive source for accepted fields and their JSDoc.
 

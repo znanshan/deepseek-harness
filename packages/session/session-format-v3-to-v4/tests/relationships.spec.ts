@@ -188,6 +188,28 @@ describe('mandatory V4 dependent event restoration', () => {
 
 describe('V4 protected system surface and malformed relationship inputs', () => {
   const system = (): Row => ({ ...row('system/message', { ...step, message: { id: 'system', role: 'system', source: { kind: 'system-prompt' }, content: [{ type: 'text', text: 'system' }] } }), surfaceOp: 'append' })
+  const emptyFirstHead = (): Row => ({ ...row('system/message', { turn: 1, step: 0, message: { id: 'empty-head', role: 'system', source: { kind: 'system-prompt' }, content: [] } }), surfaceOp: 'append' })
+  it('restores an empty native head before a Human-only turn and replaces it in the first real step', () => {
+    const humanOnly = [row('turn/start', { turn: 1 }), emptyFirstHead(), input(), row('turn/end', { turn: 1, reason: { kind: 'completed' } })]
+    const realStep = { turn: 2, step: 1 }
+    const replacement = { ...system(), data: { ...system().data, ...realStep }, surfaceOp: { op: 'replace', startSeq: 1, endSeq: 1 }, sourceEventSeqs: [1] }
+    expect(reopen(humanOnly).messages.map(message => message.id)).toEqual(['input'])
+    const restored = reopen([...humanOnly, row('turn/start', { turn: 2 }), row('step/start', realStep), replacement, row('step/end', realStep), row('turn/end', { turn: 2, reason: { kind: 'completed' } })])
+    expect(restored.messages.map(message => message.id)).toEqual(['system', 'input'])
+    expect(restored.artifact.events.filter(event => event.type === 'step/start')).toHaveLength(1)
+    expect(restored.artifact.events.filter(event => event.type === 'user/message').map(event => event.data)).toEqual([user()])
+  })
+
+  it('rejects a zero-step head outside its empty first-turn slot', () => {
+    const first = row('turn/start', { turn: 1 })
+    const head = emptyFirstHead()
+    const nonempty = { ...system(), data: { ...system().data, step: 0 } }
+    const wrongSource = { ...head, data: { ...head.data, message: { id: 'wrong', role: 'system', source: { kind: 'user' }, content: [] } } }
+    for (const rows of [[head], [first, input(), head], [first, head, head], [...begin(), head], [first, nonempty], [first, wrongSource], [first, row('turn/end', { turn: 1, reason: { kind: 'completed' } }), row('turn/start', { turn: 2 }), { ...head, data: { ...head.data, turn: 2 } }]]) {
+      expect(() => reopen(rows)).toThrow()
+    }
+  })
+
   it('keeps the first system head protected across exact replacements', () => {
     const replacement = { ...system(), surfaceOp: { op: 'replace', startSeq: 2, endSeq: 2 }, sourceEventSeqs: [2] }
     expect(() => reopen([...begin(), system(), input(), replacement, system(), ...end()])).not.toThrow()

@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
-import type { Agent, AgentFactory } from '@deepseek-ai/dsh-agent'
+import type { Agent, AgentFactory, AgentOptions } from '@deepseek-ai/dsh-agent'
 import { agentPresetProjectionDefinition } from '@deepseek-ai/dsh-agent-preset-registry'
 import SessionStore, { SESSION_FORMAT_VERSION, SessionId, SessionSeq } from '@deepseek-ai/dsh-session'
 import type { Session, SessionEvent, SessionHeader } from '@deepseek-ai/dsh-session'
@@ -36,6 +36,7 @@ interface StoredSession {
 interface HarnessOptions {
   /** Declared presets; the first is the default. Omitted, no roster is composed. */
   readonly presets?: readonly string[]
+  readonly reserveInitialSystemHeadPresets?: string[]
   /** Stored Sessions keyed by id. */
   readonly stored?: ReadonlyMap<SessionId, StoredSession>
   /** Stored Sessions whose writer another owner holds. */
@@ -126,9 +127,11 @@ async function harness(options: HarnessOptions = {}) {
   const publish = async (
     session: Session,
     setup: Parameters<AgentFactory['createAgent']>[1]['setup'],
+    agentOptions?: AgentOptions,
   ): Promise<{ agent: Agent; dispose: () => Promise<void> }> => {
     const agent = stubAgent(session)
     ;(agent as { ctx?: Context }).ctx = ctx
+    ;(agent as { options?: AgentOptions }).options = agentOptions ?? {}
     const detach = ctx.effect(() => ctx.sessions.enter(session))
     try {
       ctx.sessions.announce(session)
@@ -144,7 +147,7 @@ async function harness(options: HarnessOptions = {}) {
   const factory: AgentFactory = {
     async createAgent(_ownerCtx, create) {
       const session = ctx.sessions.prepare(create.sessionId, create.meta === undefined ? {} : { meta: create.meta })
-      return publish(session, create.setup)
+      return publish(session, create.setup, create.agentOptions)
     },
     async resume(_ownerCtx, resume) {
       const id = resume.resumeSessionId
@@ -164,13 +167,15 @@ async function harness(options: HarnessOptions = {}) {
         meta: record.header,
         seed: [...record.events, ...options.writtenSinceObservation?.get(id) ?? []],
       })
-      return publish(session, resume.setup)
+      return publish(session, resume.setup, resume.agentOptions)
     },
   }
   ctx.agents.setFactory(factory)
   const remote = await createSessionTestRemote(ctx, {
     defaultModelSelection: () => ({ provider: 'test', model: 'test-model' }),
     cwd,
+    ...options.reserveInitialSystemHeadPresets === undefined
+      ? {} : { reserveInitialSystemHeadPresets: options.reserveInitialSystemHeadPresets },
   })
   const presetOf = (id: SessionId): string | null | undefined => {
     const session = ctx.sessions.get(id)
@@ -205,6 +210,21 @@ function completedTurn(seq: number): SessionEvent[] {
 }
 
 describe('session.create Agent preset identity', () => {
+  it('uses the host-owned protected-head preset policy and follows blank preset switches in either direction', async () => {
+    const { ctx, remote } = await harness({ presets: ['standard', 'surface'], reserveInitialSystemHeadPresets: ['surface'] })
+    const id = SessionId('head-policy')
+    await remote.create({ sessionId: id })
+    const live = ctx.agents.get(id)!
+    expect(live.options.reserveInitialSystemHead).not.toBe(true)
+    await ctx.get('agentPresets')!.select(live, 'surface')
+    expect(live.options.reserveInitialSystemHead).toBe(true)
+    await ctx.get('agentPresets')!.select(live, 'standard')
+    expect(live.options.reserveInitialSystemHead).not.toBe(true)
+    const reused = await remote.create({ sessionId: id, agentPreset: 'surface' })
+    expect(reused).toMatchObject({ ok: true, value: { sessionId: id, agentPreset: 'surface' } })
+    expect(live.options.reserveInitialSystemHead).toBe(true)
+  })
+
   it('records the requested preset on the Session header', async () => {
     const { ctx, remote } = await harness({ presets: ['standard', 'minimal'] })
 
