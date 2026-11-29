@@ -333,6 +333,7 @@ export class SessionController extends TypertRemoteService {
       throw new RemoteError('remote-access/denied', 'Session creation is unavailable', { action: 'session/create', reason: 'no-allow' })
     }
     const admit = (resource: RemoteAccessResource): void => {
+      invocation.signal.throwIfAborted()
       if (this.ctx.remoteAccess.decide({
         principal, action: 'session/create', resources: [resource], args: invocation.request.args,
       }).kind !== 'allow') refuse()
@@ -347,8 +348,20 @@ export class SessionController extends TypertRemoteService {
       resources: [{ kind: 'session', id: sessionId }, { kind: 'agentPreset', id: agentPreset }],
       args: { agentId: sessionId, agentPreset },
     }).kind === 'allow'
+    const globalObserved = this.ctx.remoteAccess.bindObservedAdmission({ kind: 'global' }, { request }, invocation.signal)
+    const namedObserved = request.sessionId === undefined ? undefined : this.ctx.remoteAccess.bindObservedAdmission(
+      { kind: 'session', id: request.sessionId }, { request }, invocation.signal,
+    )
+    const observe = globalObserved === undefined && namedObserved === undefined ? undefined
+      : (resource: RemoteAccessResource, effect: unknown): void => {
+        const qualify = resource.kind === 'global' ? globalObserved
+          : resource.kind === 'session' && resource.id === request.sessionId ? namedObserved : undefined
+        if (qualify?.(effect) !== true) refuse()
+      }
     try {
-      return await this.commands.create({ ...request, agentPreset: preset }, { admit, mayRecompose })
+      return await this.commands.create({ ...request, agentPreset: preset }, {
+        admit, mayRecompose, ...(observe === undefined ? {} : { observe }),
+      })
     } catch (error) {
       const code = remoteErrorOf(error)?.code
       if (code === 'agent-preset/not-found' || code === 'agent-preset/invalid') return refuse()

@@ -34,6 +34,7 @@ import {
   apiSessionSubagentOwnershipError,
   hasApiSessionSubagentOwner,
   type ApiSessionCreateRequest,
+  type ApiSessionCreateEffect,
   type ApiSessionCreated,
 } from './agent.ts'
 import type {
@@ -135,13 +136,29 @@ export class SessionCommandController {
       }
     }
     const cwd = workspace?.path ?? request.cwd ?? this.defaultCwd
+    const observe = admission?.observe
+    const qualifiedAdmission: ApiSessionCreateRequest['admission'] = admission === undefined || observe === undefined ? admission : {
+      ...admission,
+      observe: (resource: RemoteAccessResource, effect: ApiSessionCreateEffect) => {
+        const current = (): boolean => workspace === undefined
+          || this.ctx.workspaceRegistry.get(workspace.id) === workspace && workspace.path === cwd
+        const check = (): void => {
+          if (current()) return
+          throw new RemoteError('remote-access/denied', 'Session placement is unavailable', { action: 'session/create', reason: 'no-allow' })
+        }
+        check()
+        if (workspace !== undefined) admission.admit({ kind: 'workspace', id: workspace.id })
+        observe(resource, { ...effect, ...(workspace === undefined ? {} : { workspace }) })
+        check()
+      },
+    }
     let created: ApiSessionCreated
     try {
       created = await this.agents.createSession({
         ...(request.sessionId === undefined ? {} : { sessionId: request.sessionId }),
         cwd,
         ...(request.agentPreset === undefined ? {} : { agentPreset: request.agentPreset }),
-        ...(admission === undefined ? {} : { admission }),
+        ...(qualifiedAdmission === undefined ? {} : { admission: qualifiedAdmission }),
         reusable: sessionId => !this.ctx.workspaceRegistry.archivedSessionIds.includes(sessionId)
           && (workspace === undefined || workspace.sessionIds.includes(sessionId)),
       })
@@ -151,8 +168,20 @@ export class SessionCommandController {
     const sessionId = created.agent.id
     if (workspace !== undefined) {
       try {
-        await workspace.attachSession(sessionId)
+        if (qualifiedAdmission?.observe === undefined) await workspace.attachSession(sessionId)
+        else {
+          const source = request.sessionId === sessionId ? 'live-reuse' : 'mint'
+          await workspace.attachSession(sessionId, () => {
+            if (this.ctx.agents.get(sessionId) !== created.agent || this.ctx.sessions.get(sessionId) !== created.agent.session) {
+              throw new RemoteError('remote-access/denied', 'Session attachment is unavailable', { action: 'session/create', reason: 'no-allow' })
+            }
+            qualifiedAdmission.observe?.(source === 'mint' ? { kind: 'global' } : { kind: 'session', id: sessionId }, {
+              kind: 'session-create-attach', source, session: created.agent.session, cwd, agentPreset: created.agentPreset,
+            })
+          })
+        }
       } catch (error) {
+        if (remoteErrorOf(error) !== undefined) throw error
         throw new RemoteError(
           'session/workspace-attach-failed',
           `session "${sessionId}" was created but could not attach to workspace "${workspace.id}": ${String(error)}`,

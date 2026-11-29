@@ -654,6 +654,25 @@ describe('Workspace registry ordering', () => {
 })
 
 describe('Workspace session ordering', () => {
+  it('rechecks a trusted attachment admission at the actual domain write slot', async () => {
+    const dir = await makeDir('qualified-attach')
+    const result = await harness()
+    const workspace = await result.registry.create(dir)
+    result.setSessions([header('s1', dir)])
+    expect(storedRecord(result.pool, workspace.id).sessionIds).toEqual([])
+    const written = result.changes.length
+    let checks = 0
+    const admit = () => {
+      if (++checks > 1) throw new Error('attachment authority withdrawn')
+    }
+    await expect(workspace.attachSession(SessionId('s1'), admit)).rejects.toThrow('authority withdrawn')
+    expect(checks).toBe(2)
+    expect(result.changes).toHaveLength(written)
+    expect(storedRecord(result.pool, workspace.id).sessionIds).toEqual([])
+    await workspace.attachSession(SessionId('s1'), () => {})
+    expect(storedRecord(result.pool, workspace.id).sessionIds).toEqual(['s1'])
+  })
+
   it('prepends new attaches and keeps repeat attach idempotent', async () => {
     const dir = await makeDir('attach-order')
     const result = await harness()

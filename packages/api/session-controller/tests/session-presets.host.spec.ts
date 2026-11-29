@@ -75,7 +75,7 @@ function restrictedCreate(ctx: Context, ...bindings: RemoteAccessBinding[]) {
   const principal: Principal = { kind: 'preset-create-test', id: 'guest' }
   const signal = new AbortController().signal
   const held = [...bindings]
-  ctx.remoteAccess.registerPolicy('preset-create-test', { bindings: () => held })
+  const release = ctx.remoteAccess.registerPolicy('preset-create-test', { bindings: () => held })
   const create = (request: SessionCreateRequest) => {
     const invocation: RemoteInvocation = {
       request: { namespace: 'session', method: 'create', args: { request } },
@@ -93,7 +93,7 @@ function restrictedCreate(ctx: Context, ...bindings: RemoteAccessBinding[]) {
     namespace: 'session', method: 'fork', args: { request }, signal,
     peer: { id: 'preset-create-test' as PeerId, ctx, principal, interactions: 'none', signal, dispose: async () => {} },
   }) as Promise<SessionForkValue>
-  return { held, create, fork }
+  return { held, create, fork, release }
 }
 
 const createGlobal: RemoteAccessBinding = {
@@ -335,6 +335,57 @@ describe('session.fork admission', () => {
 })
 
 describe('session.create Agent preset identity', () => {
+  it('qualifies concrete placement, mint, publication, and same-preset live reuse separately', async () => {
+    const { ctx, cwd, remote } = await harness({ gateway: true, presets: ['standard', 'public-other'] })
+    const source = SessionId('qualified-blank')
+    await remote.create({ sessionId: source })
+    const { create, held, release } = restrictedCreate(ctx, createGlobal, createPreset('standard'), createSession(source))
+    release()
+    let mint = false
+    let publish = false
+    let reuse = false
+    const effects: string[] = []
+    ctx.remoteAccess.registerPolicy('preset-create-test', {
+      bindings: () => held,
+      qualifyCall: async () => ({ kind: 'allow' }),
+      qualifyObserved: (request, value) => {
+        const effect = value as {
+          kind: string
+          cwd: string
+          agentPreset: string
+          session?: Session
+          sessionId?: SessionId
+          source?: string
+        }
+        effects.push(effect.kind)
+        if (effect.cwd !== cwd || effect.agentPreset !== 'standard') return { kind: 'deny', reason: 'no-allow' }
+        if (effect.kind === 'session-create-mint' && request.resources[0]?.kind === 'global'
+          && effect.sessionId !== source && ctx.sessions.get(effect.sessionId!) === undefined && mint) return { kind: 'allow' }
+        if (effect.kind === 'session-create-publish' && effect.source === 'mint'
+          && effect.session !== undefined && ctx.sessions.get(effect.session.id) === effect.session
+          && ctx.agents.get(effect.session.id) === undefined && publish) return { kind: 'allow' }
+        if (effect.kind === 'session-create-reuse' && effect.source === 'live'
+          && effect.session === ctx.sessions.get(source) && reuse) return { kind: 'allow' }
+        return { kind: 'deny', reason: 'no-allow' }
+      },
+    })
+    await expect(create({})).rejects.toMatchObject(denied)
+    expect(ctx.agents.list()).toHaveLength(1)
+    mint = true
+    await expect(create({})).rejects.toMatchObject(denied)
+    expect(ctx.agents.list()).toHaveLength(1)
+    publish = true
+    await expect(create({})).resolves.toMatchObject({ agentPreset: 'standard' })
+    expect(ctx.agents.list()).toHaveLength(2)
+    const before = ctx.sessions.get(source)!.snapshotEvents()
+    await expect(create({ sessionId: source })).rejects.toMatchObject(denied)
+    reuse = true
+    await expect(create({ sessionId: source })).resolves.toMatchObject({ sessionId: source, agentPreset: 'standard' })
+    expect(ctx.sessions.get(source)!.snapshotEvents()).toEqual(before)
+    expect(effects).toEqual(expect.arrayContaining(['session-create-mint', 'session-create-publish', 'session-create-reuse']))
+    expect(ctx.agents.list()).toHaveLength(2)
+  })
+
   it('enforces independent create and select resources through actual Gateway dispatch', async () => {
     const id = SessionId('gateway-create-blank')
     const { ctx, remote, presetOf, selections } = await harness({ gateway: true, presets: ['standard', 'public-other', 'internal'] })
