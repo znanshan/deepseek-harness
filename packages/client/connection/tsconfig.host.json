@@ -26,6 +26,9 @@
       "path": "../../boot/app-boot"
     },
     {
+      "path": "../../boot/cmdline"
+    },
+    {
       "path": "../../../vendor/cordis"
     },
     {

@@ -354,6 +354,43 @@ describe('web-app runtime glue', () => {
     await ctx.fiber.dispose()
   })
 
+  it.each([false, true])('waits for launcher readiness, even after Loader settlement (dispose=%s)', async (dispose) => {
+    stageDist()
+    const ctx = new Context()
+    onTestFinished(() => ctx.fiber.dispose())
+    ctx.provide('webServer', fakeHttpServer().server)
+    provideConnection(ctx)
+    provideLoader(ctx)
+    const listeners = new Set<() => void>()
+    ctx.provide('appReady', {
+      onReady(listener) {
+        listeners.add(listener)
+        return () => { listeners.delete(listener) }
+      },
+    })
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+    const openBrowser = vi.fn(async () => {})
+    internals.openBrowser = openBrowser
+    apply(ctx, new Config({ openBrowser: true, printUrl: true, surfaceContext: false }))
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(log).not.toHaveBeenCalled()
+    expect(openBrowser).not.toHaveBeenCalled()
+    expect(listeners.size).toBe(1)
+    const stale = [...listeners]
+    if (dispose) {
+      await ctx.fiber.dispose()
+      expect(listeners.size).toBe(0)
+    }
+    for (const listener of stale) listener()
+    if (dispose) {
+      expect(log).not.toHaveBeenCalled()
+      expect(openBrowser).not.toHaveBeenCalled()
+    } else {
+      expect(log).toHaveBeenCalledWith('dsh web: http://127.0.0.1:4567/?token=test-token')
+      expect(openBrowser).toHaveBeenCalledOnce()
+    }
+  })
+
   it('defers readiness publication until Loader settlement and drops it on failure or teardown', async () => {
     stageDist()
     const openBrowser = vi.fn(async () => {})

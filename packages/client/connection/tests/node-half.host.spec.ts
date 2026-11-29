@@ -8,6 +8,7 @@ import type { AddressInfo } from 'node:net'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { AttachmentStore } from '@deepseek-ai/dsh-attachment'
 import type { CredentialProvider } from '@deepseek-ai/dsh-credentials'
+import type { AppReady } from '@deepseek-ai/dsh-cmdline'
 import type { IndexInjection, WebServer, WebRoute, WebUpgradeRoute } from '@deepseek-ai/dsh-host-webserver'
 import {
   API_PATH,
@@ -102,6 +103,7 @@ async function mounted(
   config?: ConnectionConfig,
   protocol: WebServer['protocol'] = 'http:',
   credentials?: CredentialProvider,
+  ready?: AppReady,
 ): Promise<{
   ctx: Context
   routes: WebRoute[]
@@ -115,6 +117,7 @@ async function mounted(
   if (credentials === undefined) provideBrowserCredentials(ctx)
   else ctx.provide('credentials', credentials)
   ctx.provide('webServer', fakeHttpServer(routes, upgrades, '127.0.0.1', protocol) as WebServer)
+  if (ready !== undefined) ctx.provide('appReady', ready)
   const fiber = ctx.plugin({ inject: [...inject], apply }, config)
   await fiber.await()
   return {
@@ -140,6 +143,47 @@ function browserCookie(connection: HostConnectionHandle, authority: string): str
 }
 
 describe('connection node half', () => {
+  it('rejects authenticated HTTP work before launcher readiness and body transfer', async () => {
+    const listeners = new Set<() => void>()
+    const { ctx, routes, connection, dispose } = await mounted(undefined, 'http:', undefined, {
+      onReady(listener) {
+        listeners.add(listener)
+        return () => { listeners.delete(listener) }
+      },
+    })
+    const dispatch = vi.fn(async () => new Response('ok'))
+    const guard = vi.fn(async (_request: IncomingMessage, _response: ServerResponse, next: () => Promise<void>) => next())
+    const remove = ctx.on('connection/request', guard)
+    connection.fetch.register({ path: '/api/startup.raw', methods: ['POST'], requestBody: 'streaming', fetch: dispatch })
+    const handler = routes[0]!.handler
+    try {
+      const anonymous = fakeResponse()
+      await handler(fakeRequest({ host: 'localhost' }), anonymous.response)
+      expect(anonymous.state.status).toBe(401)
+      const headers = { host: 'localhost', cookie: browserCookie(connection, 'localhost') }
+      const bodyRead = vi.fn()
+      const request = Readable.from((async function* () { bodyRead(); yield Buffer.from('data') })()) as IncomingMessage
+      Object.assign(request, { url: '/api/startup.raw', method: 'POST', headers })
+      const refused = fakeResponse()
+      await handler(request, refused.response)
+      expect(refused.state.status).toBe(503)
+      expect(bodyRead).not.toHaveBeenCalled()
+      expect(dispatch).not.toHaveBeenCalled()
+      expect(guard).not.toHaveBeenCalled()
+      const stale = [...listeners]
+      expect(stale).toHaveLength(1)
+      for (const listener of stale) listener()
+      const accepted = fakeResponse()
+      await handler(fakeRawPost(headers, '/api/startup.raw', 'data'), accepted.response)
+      expect(accepted.state.status).toBe(200)
+      expect(dispatch).toHaveBeenCalledOnce()
+      expect(guard).toHaveBeenCalledOnce()
+      await dispose()
+      expect(listeners.size).toBe(0)
+      for (const listener of stale) listener()
+    } finally { remove(); await dispose() }
+  })
+
   it('uses the installation principal for signed browser and API peers across remounts', async () => {
     const ctx = new Context()
     const routes: WebRoute[] = []

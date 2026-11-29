@@ -77,6 +77,63 @@ describe('runProfile with an application-owned profile', () => {
     }
   })
 
+  it.each(['accept', 'reject', 'dispose'] as const)('awaits the installation startup audit before readiness (%s)', async (outcome) => {
+    const home = mkdtempSync(join(tmpdir(), 'dsh-profile-startup-verifier-'))
+    homes.push(home)
+    writeFileSync(join(home, 'package.json'), '{"name":"test-profile","version":"1.0.0"}')
+    vi.stubEnv('DSH_HOME', home)
+    vi.spyOn(process, 'on').mockReturnValue(process)
+    const ctx = new Context()
+    ctx.provide('loader', { create: vi.fn() })
+    const ready = vi.fn()
+    const releaseProxy = vi.fn().mockResolvedValue(undefined)
+    vi.mocked(installProxyFromEnvironment).mockResolvedValue(releaseProxy)
+    vi.mocked(boot).mockImplementation(async (_name, _root, _patches, setup) => {
+      await setup?.(ctx)
+      ctx.appReady!.onReady(ready)
+      return ctx
+    })
+    let release!: () => void
+    const verification = new Promise<void>((resolve) => { release = resolve })
+    const failure = new Error('required installation owner missing')
+    const verifyStartup = vi.fn(async (root: Context) => {
+      expect(root).toBe(ctx)
+      expect(ready).not.toHaveBeenCalled()
+      await verification
+      if (outcome === 'reject') throw failure
+    })
+    const profile: Profile = { skippedBundles: [], name: 'fixture', dir: home,
+      patchPath: join(home, 'cordis.patch.yml'), patches: [], layers: [] }
+    const oldExitCode = process.exitCode
+    try {
+      const application = runProfile({
+        environment: createLaunchEnvironmentSnapshot([]), profile: 'fixture',
+        patchFiles: [], args: [], resolvedProfile: { profile, installAnchor: join(home, 'package.json') },
+        verifyStartup,
+      })
+      const observed = application.then(result => ({ result }), error => ({ error }))
+      await vi.waitFor(() => expect(verifyStartup).toHaveBeenCalledOnce())
+      expect(ready).not.toHaveBeenCalled()
+      if (outcome === 'dispose') await ctx.fiber.dispose()
+      release()
+      const settled = await observed
+      if (outcome === 'reject') {
+        expect(settled).toEqual({ error: failure })
+        expect(ready).not.toHaveBeenCalled()
+        expect(ctx.get('loader')).toBeUndefined()
+        expect(releaseProxy).toHaveBeenCalledOnce()
+      } else {
+        expect(ready).toHaveBeenCalledTimes(outcome === 'accept' ? 1 : 0)
+        if (!('result' in settled)) throw settled.error
+        await settled.result.shutdown.shutdown(0)
+      }
+    } finally {
+      release()
+      await ctx.fiber.dispose()
+      process.exitCode = oldExitCode
+    }
+  })
+
   it.each(
     ['composition', 'boot', 'watch', 'cleanup', 'tree-cleanup', 'both-cleanups'] as const,
   )('releases startup resources after a %s failure', async (stage) => {

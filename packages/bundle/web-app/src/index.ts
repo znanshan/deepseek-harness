@@ -18,6 +18,7 @@ import { dirname, join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import { auditStartupEntries } from '@deepseek-ai/dsh-app-boot'
+import type {} from '@deepseek-ai/dsh-cmdline'
 import type {} from '@deepseek-ai/dsh-client-connection'
 import * as FrontendStatic from '@deepseek-ai/dsh-host-frontend-static'
 import { bindUrlHost, isLoopbackHost } from '@deepseek-ai/dsh-host-webserver'
@@ -53,7 +54,7 @@ export const inject = ['webServer']
 
 /** Plugin config: composed deployment settings plus per-invocation command-line values. */
 export interface Config {
-  /** Permit default-browser handoff after the Loader tree settles; an SSH launch suppresses it. */
+  /** Permit default-browser handoff after application readiness; an SSH launch suppresses it. */
   openBrowser: boolean
   /** Print the URL line on activation; a non-interactive layer can turn it off. */
   printUrl: boolean
@@ -217,11 +218,7 @@ export function apply(ctx: Context, config: Config): void {
   }
   if (config.printUrl || handoffBrowser) {
     ctx.inject(['connection'], (connectionCtx) => {
-      // The URL line and browser handoff are readiness signals: supervisors RPC
-      // as soon as they observe the line, while a browser requests the page as
-      // soon as it opens. Neither may run while sibling rows such as the /api
-      // route owner are still mounting. Await Loader settlement first; a
-      // hand-built tree without a Loader is already the complete tree.
+      // Both publication consumers use the launcher's successful-startup fact.
       const announceReady = (): void => {
         if (ANNOUNCED_ROOTS.has(connectionCtx.root)) return
         const webUrl = appRootUrl()
@@ -238,9 +235,22 @@ export function apply(ctx: Context, config: Config): void {
           })
         }
       }
-      // This row's own activation can precede a sibling failure. The app owns
-      // readiness by waiting for its Loader tree, or announces at once in a
-      // hand-built tree without Loader.
+      const ready = connectionCtx.get('appReady')
+      if (ready !== undefined) {
+        connectionCtx.effect(() => {
+          let closed = false
+          const cancel = ready.onReady(() => {
+            if (!closed && connectionCtx.get('webServer') !== undefined
+              && connectionCtx.get('connection') !== undefined) announceReady()
+          })
+          return () => {
+            closed = true
+            cancel()
+          }
+        }, 'web-app: application readiness')
+        return
+      }
+      // Embedded Hosts without a launcher retain their own startup ordering.
       const settled = connectionCtx.get('loader')?.await()
       if (settled === undefined) announceReady()
       else {

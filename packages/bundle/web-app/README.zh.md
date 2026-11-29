@@ -120,7 +120,7 @@ patch 会替换目标行的整个 `config`，因此每个 Web 行都重述自己
 
 ### 就绪宣告
 
-URL 行与浏览器交接都是就绪信号：监督方一观察到该行就发起 RPC，浏览器一打开就请求页面，因此两者只在 Loader 配置树结算、通过 required 启动检查且 Connection 认证可用后运行——在没有 Loader 的手工构建树中则立即运行。此时 client combo JavaScript 和 source map 仍未物化。可选插件失败不会阻止就绪宣告；required 启动失败或启动中途被释放的树不会宣告任何内容。
+URL 行与浏览器交接都是就绪信号：监督方一观察到该行就发起 RPC，浏览器一打开就请求页面。启动器提供 `appReady` 时，两者等待启动器提交成功启动事实，同时要求 WebServer 与 Connection 仍存续。不提供该信号的嵌入 Host 保留 Loader 结算与 required 启动检查；没有 Loader 的手工构建树立即公告。此时 client combo JavaScript 和 source map 仍未物化。required 启动失败或就绪前已释放的树不公告；可选失败沿用启动器的原启动策略。
 
 ### 源码地图
 

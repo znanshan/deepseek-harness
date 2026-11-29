@@ -5,6 +5,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import z from '@deepseek-ai/schemastery'
 import type {} from '@deepseek-ai/dsh-attachment'
 import type {} from '@deepseek-ai/dsh-credentials'
+import type {} from '@deepseek-ai/dsh-cmdline'
 // Activates the webServer Context merge used below.
 import type { WebRoute } from '@deepseek-ai/dsh-host-webserver'
 import { API_PATH } from './api-path.ts'
@@ -142,6 +143,13 @@ export async function apply(ctx: Context, config?: ConnectionConfig): Promise<vo
   )
   ctx.inject(['webServer'], (webCtx) => {
     assertImageBodyCapacity(webCtx, maxRequestBodyBytes)
+    const ready = webCtx.get('appReady')
+    let admitted = ready === undefined
+    if (ready !== undefined) webCtx.effect(() => {
+      let closed = false
+      const cancel = ready.onReady(() => { if (!closed) admitted = true })
+      return () => { closed = true; admitted = false; cancel() }
+    }, 'client-connection: application readiness')
     webCtx.on('webserver/index-inject', (table) => {
       table.push({ kind: 'global', name: '__DSH_CONNECTION_RECOVERY__', value: recovery })
     })
@@ -154,6 +162,11 @@ export async function apply(ctx: Context, config?: ConnectionConfig): Promise<vo
         if ('rejection' in admission) {
           res.writeHead(admission.rejection)
           res.end(admission.rejection === 401 ? 'unauthorized' : 'forbidden')
+          return
+        }
+        if (!admitted) {
+          res.writeHead(503)
+          res.end('application startup has not committed')
           return
         }
         await webCtx.waterfall('connection/request', req, res, () => bridge(req, res, fetchHandler, admission.peer, maxRequestBodyBytes))

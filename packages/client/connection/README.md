@@ -52,6 +52,8 @@ The trusted embedding installation may select a non-owner `carrierPrincipal` at 
 
 Only API callers use `GET /connect?token=...&interactions=answer|none`: it immediately creates a Peer with the same installation principal and returns 302 with the Mux destination and a signed API Cookie. The API connection defaults to `none`; invalid or repeated declarations return 400. HTTP may precede WebSocket establishment. One API socket owns cleanup: duplicate attachment returns 409, closure removes its Peer, and later HTTP using that Cookie is refused. Already-admitted unary calls retain request-level cancellation, but `invocation.peer.ctx` cannot register effects after its Peer has been disposed. API callers keep their Cookie separate from browser storage; the authority-specific Cookie name is shared.
 
+When the launcher provides `ctx.appReady`, authenticated shared HTTP requests return 503 before the successful startup commit, without entering the waterfall or transferring the request body. Unauthenticated requests retain the existing authentication rejection; the `/connect` authentication exchange is unchanged.
+
 Authenticated shared HTTP requests pass through the `connection/request` waterfall before body transfer. A listener may refuse new requests or await `next()` through response completion; removing its owning fiber removes admission behavior. Desktop uses this hook to lock new API work during an approved installation without canceling already-admitted work. Client disconnection aborts the handler signal; the bridge stops socket writes and drains any remaining response chunks. WebSocket stream ownership remains with API Gateway.
 
 <a id="connection-generation"></a>

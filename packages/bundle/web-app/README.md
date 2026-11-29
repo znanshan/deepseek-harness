@@ -120,7 +120,7 @@ Startup display and browser handoff receive the advertised root with its launch 
 
 ### Readiness
 
-The URL line and browser handoff are readiness signals: supervisors RPC as soon as they observe the line, and a browser requests the page as soon as it opens, so both run only after the Loader tree settles, the required-startup audit passes, and Connection authentication is available — or immediately in a hand-built tree without a Loader. Client combo JavaScript and source maps remain unmaterialized at this point. Optional plugin failures do not suppress readiness; a required startup failure or a tree disposed mid-boot announces nothing.
+The URL line and browser handoff are readiness signals: supervisors RPC as soon as they observe the line, and a browser requests the page as soon as it opens. When the launcher supplies `appReady`, both wait for its successful startup commit with live WebServer and Connection services. Embedded Hosts without that signal retain the Loader settlement and required-entry audit, or announce immediately in a hand-built tree without a Loader. Client combo JavaScript and source maps remain unmaterialized. A required startup failure or a tree disposed before readiness announces nothing; optional failures retain the launcher's startup policy.
 
 ### Source map
 
