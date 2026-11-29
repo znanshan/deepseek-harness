@@ -69,6 +69,8 @@ export function hasPromptContent(content: readonly PromptContentCandidate[]): bo
   return content.some(part => part.type !== 'text' || part.text.trim().length > 0)
 }
 
+type CommandAdmission = (effect: unknown) => boolean
+
 /**
  * Resolve the omitted-`atSeq` default to the latest completed-turn prefix,
  * including standalone events before the next turn begins.
@@ -166,25 +168,35 @@ export class SessionCommandController {
    * @param request - Session identity and requested model selection.
    * @returns the normalized selection recorded for the Session, without waiting for default persistence.
    */
-  async selectModel(request: SessionSelectModelRequest): Promise<SessionSelectModelValue> {
-    const agent = await this.resolveAgent(request.sessionId)
+  async selectModel(
+    request: SessionSelectModelRequest, maySaveDefault: (session: Session, selected: AgentModelSelection) => boolean = () => true,
+    admit?: CommandAdmission,
+  ): Promise<SessionSelectModelValue> {
+    const agent = admit === undefined ? await this.resolveAgent(request.sessionId) : this.ctx.agents.get(request.sessionId)
+    if (agent === undefined) return this.commandDenied('session/selectModel')
+    const selected: AgentModelSelection = {
+      provider: request.provider,
+      model: request.model,
+      ...(request.reasoningEffort === undefined ? {} : { reasoningEffort: ReasoningEffortId(request.reasoningEffort) }),
+    }
+    const check = (): void => this.checkCommand(agent, 'session/selectModel', admit, { kind: 'session-model', session: agent.session, selected })
+    check()
     return this.agents.serializeImageAdmission(agent, async () => {
       try {
+        check()
         await this.requireModel(request)
-        const selected: AgentModelSelection = {
-          provider: request.provider,
-          model: request.model,
-          ...(request.reasoningEffort === undefined
-            ? {}
-            : { reasoningEffort: ReasoningEffortId(request.reasoningEffort) }),
-        }
+        check()
         await this.ctx.llm.resolveCallConfig(selected)
+        check()
         agent.model.select(selected)
-        void this.ctx.agentDefaultModel.saveSelection(selected).catch((error: unknown) => {
-          this.ctx.logger.warn(
-            `session-controller: model selection changed for the Session but the default was not saved: ${String(error)}`,
-          )
-        })
+        if ((admit === undefined || this.currentCommandAgent(agent)) && maySaveDefault(agent.session, selected)
+          && (admit === undefined || this.currentCommandAgent(agent))) {
+          void this.ctx.agentDefaultModel.saveSelection(selected).catch((error: unknown) => {
+            this.ctx.logger.warn(
+              `session-controller: model selection changed for the Session but the default was not saved: ${String(error)}`,
+            )
+          })
+        }
         return { selected: { ...selected } }
       } catch (error) {
         if (remoteErrorOf(error) !== undefined) throw error
@@ -202,8 +214,10 @@ export class SessionCommandController {
    * @param request - Session identity and proposed title.
    * @returns the accepted title and durable event sequence.
    */
-  async rename(request: SessionRenameRequest): Promise<SessionRenameValue> {
-    const agent = await this.resolveAgent(request.sessionId)
+  async rename(request: SessionRenameRequest, admit?: CommandAdmission): Promise<SessionRenameValue> {
+    const agent = admit === undefined ? await this.resolveAgent(request.sessionId) : this.ctx.agents.get(request.sessionId)
+    if (agent === undefined) return this.commandDenied('session/rename')
+    this.checkCommand(agent, 'session/rename', admit, { kind: 'session-rename', session: agent.session })
     const titles = this.ctx.get('sessionTitle')
     if (titles === undefined) {
       throw new RemoteError('gateway/internal', 'renaming is unavailable: this deployment mounts no session-title service', {})
@@ -342,9 +356,21 @@ export class SessionCommandController {
    * @param source - caller metadata recorded on the accepted ordinary or retry user message.
    * @returns acknowledgement that the Agent accepted the prompt.
    */
-  async prompt(request: SessionPromptRequest, source: MessageSource): Promise<SessionPromptValue> {
-    const agent = await this.resolveAgent(request.sessionId)
-    if (this.hasPromptRequest(agent.session, request.requestId)) return { accepted: true }
+  async prompt(request: SessionPromptRequest, source: MessageSource, admitTarget?: CommandAdmission): Promise<SessionPromptValue> {
+    // Qualified callers require a live ordinary Agent and fresh text input.
+    // Reconciliation, cold activation, continuation and attachments are separate effects.
+    if (admitTarget !== undefined && (request.mode !== 'queue' || request.content.length === 0
+      || request.content.some(part => part.type !== 'text'))) return this.commandDenied('session/prompt')
+    const agent = admitTarget === undefined ? await this.resolveAgent(request.sessionId) : this.ctx.agents.get(request.sessionId)
+    if (agent === undefined) return this.commandDenied('session/prompt')
+    const checkTarget = (): void => this.checkCommand(agent, 'session/prompt', admitTarget, { kind: 'session-prompt', session: agent.session })
+    const beforeWrite = (): boolean => {
+      checkTarget()
+      const seen = this.hasPromptRequest(agent.session, request.requestId)
+      if (seen && admitTarget !== undefined) this.commandDenied('session/prompt')
+      return seen
+    }
+    if (beforeWrite()) return { accepted: true }
     if (request.content.length === 0) {
       try {
         return await agent.runMaintenance(() => {
@@ -369,7 +395,7 @@ export class SessionCommandController {
     const hasImage = admission.content.some(part => part.type === 'image')
     const admit = async (): Promise<SessionPromptValue> => {
       try {
-        if (this.hasPromptRequest(agent.session, request.requestId)) return { accepted: true }
+        if (beforeWrite()) return { accepted: true }
         if (hasImage) {
           const current = agent.model.current()
           if (current !== undefined) {
@@ -384,7 +410,7 @@ export class SessionCommandController {
           }
         }
         const content = await this.ctx.attachments.admitPromptContent(admission.content)
-        if (this.hasPromptRequest(agent.session, request.requestId)) return { accepted: true }
+        if (beforeWrite()) return { accepted: true }
         const message: UserMessage = createUserMessage({ content, source })
         if (this.ctx.agents.get(agent.id) !== agent) {
           throw new RemoteError(
@@ -394,11 +420,12 @@ export class SessionCommandController {
           )
         }
         using binding = this.ctx.fileUploads.bindPrompt(agent, admission.receiptIds, request.requestId)
+        checkTarget()
         if (request.mode === 'steer') agent.steer(message)
         else agent.followup(message)
         binding.commit()
       } catch (error) {
-        if (this.hasPromptRequest(agent.session, request.requestId)) return { accepted: true }
+        if (admitTarget === undefined && this.hasPromptRequest(agent.session, request.requestId)) return { accepted: true }
         if (remoteErrorOf(error) !== undefined) throw error
         if (error instanceof AttachmentError) {
           throw new RemoteError('session/attachment-invalid', error.message, { reason: error.code })
@@ -468,7 +495,8 @@ export class SessionCommandController {
    * @param request - Session, queue item, and requested mutation.
    * @returns acknowledgement that the queue mutation was applied.
    */
-  async updateQueue(request: SessionUpdateQueueRequest): Promise<SessionUpdateQueueValue> {
+  async updateQueue(request: SessionUpdateQueueRequest, admit?: CommandAdmission): Promise<SessionUpdateQueueValue> {
+    if (admit !== undefined && request.action.kind !== 'edit') return this.commandDenied('session/updateQueue')
     if (request.action.kind === 'edit') {
       // oxlint-disable-next-line typescript/no-unnecessary-condition -- Remote callers can submit untyped JSON.
       if (request.action.content.some(block => block.type !== 'text')) {
@@ -488,6 +516,7 @@ export class SessionCommandController {
     }
     let agent = this.ctx.agents.get(request.sessionId)
     if (agent === undefined) {
+      if (admit !== undefined) return this.commandDenied('session/updateQueue')
       const found = await this.agents.resolveAgent(request.sessionId)
       if ('error' in found) {
         if (found.error.code !== 'session/not-found') throw found.error
@@ -495,6 +524,7 @@ export class SessionCommandController {
       }
       agent = found.agent
     }
+    if (admit !== undefined && !this.currentCommandAgent(agent)) return this.commandDenied('session/updateQueue')
     if (hasApiSessionSubagentOwner(agent.session)) {
       const identity = this.ctx.sessionProjections
         .snapshot(agent.session, ['subagent'])
@@ -510,9 +540,17 @@ export class SessionCommandController {
       ? nextStep === undefined ? undefined : { target: 'next-step' as const, message: nextStep }
       : { target: 'next-turn' as const, message: nextTurn }
     if (located === undefined) {
+      if (admit !== undefined) return this.commandDenied('session/updateQueue')
       throw new RemoteError('session/queue-item-not-found', 'queued item is no longer pending', { itemId: request.itemId })
     }
     const { target, message } = located
+    if (admit !== undefined) {
+      if (target !== 'next-turn' || nextStep !== undefined || message.content.length === 0
+        || message.content.some(part => part.type !== 'text')) return this.commandDenied('session/updateQueue')
+      this.checkCommand(agent, 'session/updateQueue', admit, { kind: 'session-queue', session: agent.session, message })
+      if (agent.inbox.nextTurn.find(item => item.id === request.itemId) !== message
+        || agent.inbox.nextStep.some(item => item.id === request.itemId)) return this.commandDenied('session/updateQueue')
+    }
     if (request.action.kind === 'steer' && (target !== 'next-turn' || agent.status !== 'running')) {
       throw new RemoteError('session/steer-unavailable', 'current turn no longer accepts steering', { itemId: request.itemId })
     }
@@ -547,8 +585,12 @@ export class SessionCommandController {
    * @param request - Session whose active Agent turn is cancelled.
    * @returns acknowledgement that cancellation was requested.
    */
-  cancel(request: SessionCancelRequest): SessionCancelValue {
+  cancel(request: SessionCancelRequest, admit?: CommandAdmission): SessionCancelValue {
     const agent = this.ctx.agents.get(request.sessionId)
+    if (admit !== undefined) {
+      if (agent === undefined) return this.commandDenied('session/cancel')
+      this.checkCommand(agent, 'session/cancel', admit, { kind: 'session-cancel', agent })
+    }
     if (agent === undefined) {
       throw new RemoteError(
         'session/not-found',
@@ -561,6 +603,21 @@ export class SessionCommandController {
     }
     agent.cancel({ kind: 'user' }, { keepInbox: true })
     return { accepted: true }
+  }
+
+  private commandDenied(action: string): never {
+    throw new RemoteError('remote-access/denied', 'Session command is unavailable', { action, reason: 'no-allow' })
+  }
+
+  private currentCommandAgent(agent: Agent): boolean {
+    return this.ctx.agents.get(agent.id) === agent && this.ctx.sessions.get(agent.id) === agent.session
+      && !hasApiSessionSubagentOwner(agent.session)
+  }
+
+  private checkCommand(agent: Agent, action: string, admit: CommandAdmission | undefined, effect: unknown): void {
+    if (admit !== undefined && (!this.currentCommandAgent(agent) || !admit(effect) || !this.currentCommandAgent(agent))) {
+      this.commandDenied(action)
+    }
   }
 
   private async resolveAgent(sessionId: SessionId): Promise<Agent> {

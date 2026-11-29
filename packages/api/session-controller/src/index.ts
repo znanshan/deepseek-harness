@@ -363,7 +363,14 @@ export class SessionController extends TypertRemoteService {
    */
   @Remote('selectModel')
   selectModel(request: SessionSelectModelRequest): Promise<SessionSelectModelValue> {
-    return this.commands.selectModel(request)
+    const invocation = this.ctx.invocation
+    const admit = this.bindCommandAdmission(request)
+    const admitDefault = invocation === undefined ? undefined : this.ctx.remoteAccess.bindObservedAdmission(
+      { kind: 'global' }, { request }, invocation.signal,
+    )
+    return this.commands.selectModel(request, (session, selected) => admit === undefined
+      ? this.ctx.remoteAccess.allows({ kind: 'global' })
+      : admitDefault?.({ kind: 'session-model-default', session, selected }) === true, admit)
   }
 
   /**
@@ -483,7 +490,7 @@ export class SessionController extends TypertRemoteService {
    */
   @Remote('rename')
   rename(request: SessionRenameRequest): Promise<SessionRenameValue> {
-    return this.commands.rename(request)
+    return this.commands.rename(request, this.bindCommandAdmission(request))
   }
 
   /**
@@ -555,7 +562,7 @@ export class SessionController extends TypertRemoteService {
       ...(clientTimeZone === undefined ? {} : { clientTimeZone }),
       ...(principal === undefined ? {} : { principal }),
     }
-    return this.commands.prompt(request, source)
+    return this.commands.prompt(request, source, this.bindCommandAdmission(request, signal))
   }
 
   /**
@@ -609,7 +616,7 @@ export class SessionController extends TypertRemoteService {
    */
   @Remote('updateQueue')
   updateQueue(request: SessionUpdateQueueRequest): Promise<SessionUpdateQueueValue> {
-    return this.commands.updateQueue(request)
+    return this.commands.updateQueue(request, this.bindCommandAdmission(request))
   }
 
   /**
@@ -619,7 +626,15 @@ export class SessionController extends TypertRemoteService {
    */
   @Remote('cancel')
   cancel(request: SessionCancelRequest): SessionCancelValue {
-    return this.commands.cancel(request)
+    return this.commands.cancel(request, this.bindCommandAdmission(request))
+  }
+
+  private bindCommandAdmission(
+    request: { readonly sessionId: SessionId }, signal?: AbortSignal,
+  ): ((effect: unknown) => boolean) | undefined {
+    const invocation = this.ctx.invocation
+    if (invocation === undefined) return undefined
+    return this.ctx.remoteAccess.bindObservedAdmission({ kind: 'session', id: request.sessionId }, { request }, signal ?? invocation.signal)
   }
 
   /**
