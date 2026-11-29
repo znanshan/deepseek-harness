@@ -587,8 +587,8 @@ describe('Session Controller access', () => {
     const logged = shared.session.snapshotEvents()
       .flatMap(event => event.type === 'agent/inbox/spliced' ? event.data.inserted.map(item => item.source) : [])
     expect(logged).toEqual([
-      { kind: 'user', rpcId: 'guest-1', principal: GUEST },
-      { kind: 'user', rpcId: 'owner-1' },
+      { kind: 'user', rpcId: 'guest-1', principal: GUEST, requestProof: expect.stringMatching(/^v1:[a-f0-9]{64}$/) as string },
+      { kind: 'user', rpcId: 'owner-1', requestProof: expect.stringMatching(/^v1:[a-f0-9]{64}$/) as string },
     ])
   })
 

@@ -4,7 +4,8 @@ import type { ProjectionHandle } from '@deepseek-ai/dsh-session-projection'
 import { continuationProjectionDefinition, type ContinuationState } from './continuation.ts'
 
 import { modelAvailable } from './catalog.ts'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 import type { Context } from '@deepseek-ai/cordis'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import type { Agent, ModelSelection as AgentModelSelection } from '@deepseek-ai/dsh-agent'
@@ -88,13 +89,28 @@ function latestCompletedPrefixBoundary(events: readonly SessionEvent[]): Session
   return boundary
 }
 
+/** Versioned original ordered wire intent, before receipt resolution or editing. */
+function promptRequestProof(request: SessionPromptRequest): string {
+  const parts = request.content.map((part) => {
+    switch (part.type) {
+      case 'text': return ['text', part.text]
+      case 'file': return ['file', part.receiptId]
+      case 'image': return ['image', part.mediaType, part.data, part.name ?? null]
+      default: return assertNever(part)
+    }
+  })
+  return 'v1:' + createHash('sha256').update(JSON.stringify([
+    request.sessionId, request.requestId, request.mode, parts,
+  ])).digest('hex')
+}
+
 /** Implements Session business commands delegated by the Session Controller Remote service. */
 export class SessionCommandController {
   /** First-insertion facts cached per exact Session; the log remains the recovery source. */
   private readonly promptReceipts = new WeakMap<Session, {
     offset: SessionLogOffset
     messages: Set<MessageId>
-    requests: Set<SessionRequestId>
+    requests: Map<SessionRequestId, MessageSource | null>
   }>()
 
   private continuation!: ProjectionHandle<ContinuationState>
@@ -386,6 +402,11 @@ export class SessionCommandController {
    * @returns acknowledgement that the Agent accepted the prompt.
    */
   async prompt(request: SessionPromptRequest, source: MessageSource, admitTarget?: CommandAdmission): Promise<SessionPromptValue> {
+    if ((source.kind !== 'user' && source.kind !== 'retry') || !('rpcId' in source)
+      || source.rpcId !== request.requestId || (source.kind === 'retry') !== (request.content.length === 0)) {
+      throw new RemoteError('gateway/internal', 'invalid prompt source identity', {})
+    }
+    const acceptedSource = { ...source, requestProof: promptRequestProof(request) }
     // Qualified callers require a live ordinary Agent and fresh text input.
     // Reconciliation, cold activation, continuation and attachments are separate effects.
     if (admitTarget !== undefined && (request.mode !== 'queue' || request.content.length === 0
@@ -395,23 +416,25 @@ export class SessionCommandController {
     const checkTarget = (): void => this.checkCommand(agent, 'session/prompt', admitTarget, { kind: 'session-prompt', session: agent.session })
     const beforeWrite = (): boolean => {
       checkTarget()
-      const seen = this.hasPromptRequest(agent.session, request.requestId)
-      if (seen && admitTarget !== undefined) this.commandDenied('session/prompt')
-      return seen
+      const original = this.findPromptRequest(agent.session, request.requestId)
+      if (original !== undefined && admitTarget !== undefined) this.commandDenied('session/prompt')
+      return this.matchPromptRequest(original, acceptedSource)
     }
     if (beforeWrite()) return { accepted: true }
     if (request.content.length === 0) {
       try {
         return await agent.runMaintenance(() => {
+          if (beforeWrite()) return Promise.resolve({ accepted: true as const })
           const inbox = agent.inbox
           if (request.mode !== 'queue' || this.continuation.stateOf(agent.session).ending === null
             || inbox.nextTurn.length > 0 || inbox.nextStep.some(message => message.source.kind === 'user')) {
             throw new RemoteError('session/agent-busy', 'generation continuation is unavailable', { reason: 'NO_CONTINUABLE_FAILURE_OR_PENDING_INPUT' })
           }
-          agent.followup(createUserMessage({ content: [], source }))
+          agent.followup(createUserMessage({ content: [], source: acceptedSource }))
           return Promise.resolve({ accepted: true as const })
         })
       } catch (error: unknown) {
+        if (beforeWrite()) return { accepted: true }
         if (remoteErrorOf(error) !== undefined) throw error
         throw new RemoteError('session/agent-busy', 'generation continuation was not accepted', { reason: String(error) })
       }
@@ -440,7 +463,7 @@ export class SessionCommandController {
         }
         const content = await this.ctx.attachments.admitPromptContent(admission.content)
         if (beforeWrite()) return { accepted: true }
-        const message: UserMessage = createUserMessage({ content, source })
+        const message: UserMessage = createUserMessage({ content, source: acceptedSource })
         if (this.ctx.agents.get(agent.id) !== agent) {
           throw new RemoteError(
             'session/not-found',
@@ -454,7 +477,7 @@ export class SessionCommandController {
         else agent.followup(message)
         binding.commit()
       } catch (error) {
-        if (admitTarget === undefined && this.hasPromptRequest(agent.session, request.requestId)) return { accepted: true }
+        if (admitTarget === undefined && beforeWrite()) return { accepted: true }
         if (remoteErrorOf(error) !== undefined) throw error
         if (error instanceof AttachmentError) {
           throw new RemoteError('session/attachment-invalid', error.message, { reason: error.code })
@@ -467,10 +490,10 @@ export class SessionCommandController {
   }
 
   /** Recover first input acceptance, including claimed or removed messages, from unseen log entries. */
-  private hasPromptRequest(session: Session, requestId: SessionRequestId): boolean {
+  private findPromptRequest(session: Session, requestId: SessionRequestId): MessageSource | null | undefined {
     let receipts = this.promptReceipts.get(session)
     if (receipts === undefined) {
-      receipts = { offset: SessionLogOffset(0), messages: new Set(), requests: new Set() }
+      receipts = { offset: SessionLogOffset(0), messages: new Set(), requests: new Map() }
       this.promptReceipts.set(session, receipts)
     }
     if (receipts.offset !== session.seq) {
@@ -484,12 +507,26 @@ export class SessionCommandController {
           // A copied input is not a new request in the child, even if later reinserted there.
           if (event.seq < session.inheritedEventCount) continue
           const source = message.source
-          if ((source.kind === 'user' || source.kind === 'retry') && 'rpcId' in source) receipts.requests.add(source.rpcId)
+          if ((source.kind === 'user' || source.kind === 'retry') && 'rpcId' in source) {
+            receipts.requests.set(source.rpcId, receipts.requests.has(source.rpcId) ? null : source)
+          }
         }
       }
       receipts.offset = session.seq
     }
-    return receipts.requests.has(requestId)
+    return receipts.requests.get(requestId)
+  }
+
+  private matchPromptRequest(original: MessageSource | null | undefined, source: MessageSource): boolean {
+    if (original === undefined) return false
+    if (original === null || !('requestProof' in original)
+      || typeof original.requestProof !== 'string' || !/^v1:[a-f0-9]{64}$/.test(original.requestProof)) {
+      throw new RemoteError('session/request-unknown', 'original prompt identity cannot be established', {})
+    }
+    if (!isDeepStrictEqual(original, source)) {
+      throw new RemoteError('session/request-conflict', 'request key already identifies a different prompt', {})
+    }
+    return true
   }
 
   private async requireModel(selection: Pick<AgentModelSelection, 'provider' | 'model'>): Promise<void> {
