@@ -88,10 +88,11 @@ export class HostConnectionService extends Service implements HostConnectionHand
     ctx: Context,
     private readonly trustedHosts: readonly string[],
     private readonly browserAuth: BrowserAuth,
+    private readonly carrierPrincipal: Principal = Object.freeze({ kind: 'owner' }),
   ) {
     super(ctx, 'connection')
     this.owner = ctx
-    this.browserPeer = new Peer(ctx, { principal: { kind: 'owner' } })
+    this.browserPeer = new Peer(ctx, { principal: this.carrierPrincipal })
     ctx.effect(() => async () => {
       this.disposed = true
       const peers = [this.browserPeer, ...Array.from(this.peers.values(), record => record.peer)]
@@ -125,7 +126,7 @@ export class HostConnectionService extends Service implements HostConnectionHand
     return 'rejection' in admission ? admission.rejection : undefined
   }
 
-  /** Browser requests share an owner Peer; API HTTP does not depend on an attached socket. */
+  /** Browser requests share the installation's Peer; API HTTP does not depend on an attached socket. */
   admit(request: ConnectionTrustRequest): PeerAdmission {
     if (!this.isTrusted(request)) return { rejection: 403 }
     if (this.disposed) return { rejection: 401 }
@@ -167,7 +168,7 @@ export class HostConnectionService extends Service implements HostConnectionHand
   }
 
   private publishPeer(interactions: ConnectionInteractions): PeerId {
-    const peer = new Peer(this.owner, { principal: { kind: 'owner' }, interactions })
+    const peer = new Peer(this.owner, { principal: this.carrierPrincipal, interactions })
     this.peers.set(peer.id, { peer, ownsSocket: false })
     return peer.id
   }

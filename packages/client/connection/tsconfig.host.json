@@ -23,6 +23,9 @@
   ],
   "references": [
     {
+      "path": "../../boot/app-boot"
+    },
+    {
       "path": "../../../vendor/cordis"
     },
     {
