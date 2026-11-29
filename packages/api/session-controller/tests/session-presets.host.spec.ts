@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
+import TypertGatewayService from '@deepseek-ai/dsh-api-gateway'
+import TypertRegistry from '@deepseek-ai/dsh-typert-registry'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import type { Agent, AgentFactory, AgentOptions } from '@deepseek-ai/dsh-agent'
 import { agentPresetProjectionDefinition } from '@deepseek-ai/dsh-agent-preset-registry'
@@ -12,7 +14,7 @@ import SessionStore, { SESSION_FORMAT_VERSION, SessionId, SessionSeq } from '@de
 import type { Session, SessionEvent, SessionHeader } from '@deepseek-ai/dsh-session'
 import { RemoteError, type PeerId, type Principal, type RemoteInvocation } from '@deepseek-ai/dsh-typert-protocol'
 import type { RemoteAccessBinding } from '@deepseek-ai/dsh-api-remote-access'
-import type { SessionCreateRequest } from '../src/types.ts'
+import type { SessionCreateRequest, SessionCreateValue } from '../src/types.ts'
 import type { WorkspaceId } from '@deepseek-ai/dsh-workspace'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createSessionTestRemote, testSessionPersistence } from './test-remote.ts'
@@ -38,6 +40,7 @@ interface StoredSession {
 interface HarnessOptions {
   /** Declared presets; the first is the default. Omitted, no roster is composed. */
   readonly presets?: readonly string[]
+  readonly gateway?: boolean
   readonly reserveInitialSystemHeadPresets?: string[]
   /** Stored Sessions keyed by id. */
   readonly stored?: ReadonlyMap<SessionId, StoredSession>
@@ -81,6 +84,9 @@ function restrictedCreate(ctx: Context, ...bindings: RemoteAccessBinding[]) {
       signal,
       uplink: <In>(): AsyncIterable<In> => ({ [Symbol.asyncIterator]: () => ({ next: async () => ({ done: true, value: undefined }) }) }),
     }
+    if (ctx.get('typertGateway') !== undefined) {
+      return ctx.typertGateway.invoke({ ...invocation.request, peer: invocation.peer, signal }) as Promise<SessionCreateValue>
+    }
     return ctx.extend({ invocation }).sessionController.create(request)
   }
   return { held, create }
@@ -102,6 +108,7 @@ async function harness(options: HarnessOptions = {}) {
   tempDirs.push(cwd)
   const ctx = new Context()
   contexts.push(ctx)
+  if (options.gateway) await ctx.plugin(TypertRegistry)
   await ctx.plugin(SessionStore)
   await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(AgentRegistry)
@@ -221,7 +228,7 @@ async function harness(options: HarnessOptions = {}) {
     ...options.reserveInitialSystemHeadPresets === undefined
       ? {} : { reserveInitialSystemHeadPresets: options.reserveInitialSystemHeadPresets },
   })
-
+  if (options.gateway) await ctx.plugin(TypertGatewayService)
 
   const presetOf = (id: SessionId): string | null | undefined => {
     const session = ctx.sessions.get(id)
@@ -256,6 +263,34 @@ function completedTurn(seq: number): SessionEvent[] {
 }
 
 describe('session.create Agent preset identity', () => {
+  it('enforces independent create and select resources through actual Gateway dispatch', async () => {
+    const id = SessionId('gateway-create-blank')
+    const { ctx, remote, presetOf, selections } = await harness({ gateway: true, presets: ['standard', 'public-other', 'internal'] })
+    await remote.create({ sessionId: id })
+    const { create, held } = restrictedCreate(ctx, createGlobal)
+    await expect(create({})).rejects.toMatchObject(denied)
+    await expect(create({ agentPreset: 'internal' })).rejects.toMatchObject(denied)
+    held.push(createPreset('standard'), createPreset('public-other'))
+    await expect(create({})).resolves.toMatchObject({ agentPreset: 'standard' })
+    await expect(create({ sessionId: id, agentPreset: 'public-other' })).rejects.toMatchObject(denied)
+    held.push(createSession(id))
+    const fallback = await create({ sessionId: id, agentPreset: 'public-other' })
+    expect(fallback.sessionId).not.toBe(id)
+    expect(presetOf(id)).toBe('standard')
+    expect(selections).toEqual([])
+    held.push(
+      { role: { name: 'select-session', resource: 'session', actions: ['agentPresets/select'] }, resource: { kind: 'session', id } },
+      { role: { name: 'select-preset', resource: 'agentPreset', actions: ['agentPresets/select'] },
+        resource: { kind: 'agentPreset', id: 'public-other' } },
+    )
+    await expect(create({ sessionId: id, agentPreset: 'public-other' })).resolves.toMatchObject({
+      sessionId: id, agentPreset: 'public-other',
+    })
+    expect(selections).toEqual([{ sessionId: id, agentPreset: 'public-other' }])
+    held.splice(0)
+    await expect(create({ sessionId: id, agentPreset: 'public-other' })).rejects.toMatchObject(denied)
+  })
+
   it('requires exact preset permission for explicit and default creation, and hides unavailable declarations', async () => {
     const { ctx } = await harness({ presets: ['standard', 'internal', 'broken'], broken: new Set(['broken']) })
     const { create, held } = restrictedCreate(ctx, createGlobal)
