@@ -112,9 +112,9 @@ describe('Session Controller access', () => {
     const { ctx, shared } = await harness()
     await ctx.plugin(TypertGatewayService)
     class FixtureAdapter extends LlmAdapter {
-      async listModels() { return [{ provider: 'qualified-model', id: 'one', name: 'One' }] }
-      async resolveModel(provider: string, model: string) { return { provider, id: model, name: model } }
-      async *stream() { /* no model invocation */ }
+      override async listModels() { return [{ provider: 'qualified-model', id: 'one', name: 'One' }] }
+      override async resolveModel(provider: string, model: string) { return { provider, id: model, name: model } }
+      override async *stream() { /* no model invocation */ }
     }
     ctx.llm.registerAdapter(['qualified-model'], new FixtureAdapter())
     const selection = { provider: 'qualified-model', model: 'one' }
