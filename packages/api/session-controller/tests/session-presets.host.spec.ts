@@ -288,7 +288,7 @@ describe('session.fork admission', () => {
       { role: { name: 'fork-global', resource: 'global', actions: ['session/fork'] }, resource: { kind: 'global' } },
       { role: { name: 'fork-preset', resource: 'agentPreset', actions: ['session/fork'] },
         resource: { kind: 'agentPreset', id: 'standard' },
-        condition: () => { checked.resolve(undefined); return { kind: 'allow' } } },
+        condition: () => { checked.resolve(undefined); return { kind: 'allow' as const } } },
     )
     const pending = fork({ sessionId: id })
     await checked.promise

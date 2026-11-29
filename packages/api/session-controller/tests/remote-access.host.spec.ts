@@ -315,6 +315,32 @@ describe('Session Controller access', () => {
       .resolves.toEqual({ attachment: absent, data: 'AQI=' })
   })
 
+  it('does not disclose a new projection frame to an already-open stream after its Session grant is revoked', async () => {
+    const { ctx, shared } = await harness()
+    await ctx.plugin(TypertGatewayService)
+    const held = guestPolicy(ctx, {
+      role: { name: 'test:projection-observer', resource: 'session', actions: ['session/observeProjections'] },
+      resource: { kind: 'session', id: SHARED },
+    })
+    const abort = new AbortController()
+    const peer: PeerScope = { id: 'projection-access-peer' as PeerId, ctx, principal: GUEST, interactions: 'none', signal: abort.signal, dispose: async () => {} }
+    const stream = (await ctx.typertGateway.stream({ peer, namespace: 'session', method: 'observeProjections',
+      args: { request: { sessionId: SHARED } }, signal: abort.signal }))[Symbol.asyncIterator]()
+    try {
+      expect((await stream.next()).value).toMatchObject({ type: 'ready' })
+      shared.inbox.append('next-turn', message('permitted work'))
+      expect((await stream.next()).done).toBe(false)
+      const pending = stream.next()
+      held.splice(0)
+      ctx.remoteAccess.invalidate(GUEST)
+      shared.inbox.append('next-turn', message('work after revocation'))
+      await expect(pending).rejects.toMatchObject({ code: 'remote-access/denied' })
+    } finally {
+      abort.abort()
+      await stream.return?.()
+    }
+  })
+
   it('lets a non-owner read projections only in a Session its Session role names', async () => {
     const { ctx } = await harness()
     await ctx.plugin(TypertGatewayService)

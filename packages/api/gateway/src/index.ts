@@ -102,6 +102,8 @@ interface PreparedInvocation {
   readonly args: readonly unknown[]
   readonly method: (...args: never[]) => unknown
   readonly invocation: GatewayInvocation
+  /** Re-evaluate the exact validated request before a restricted stream releases a frame. */
+  readonly admit?: () => void
 }
 
 /** Carrier inputs `GatewayInvocation.uplink()` decodes on first use. */
@@ -470,6 +472,7 @@ export class TypertGatewayService extends Service implements TypertGateway {
     }
     let source: unknown
     try {
+      prepared.admit?.()
       source = Reflect.apply(prepared.method, prepared.receiver, prepared.args) as unknown
     } catch (error) {
       await prepared.invocation.close()
@@ -485,7 +488,7 @@ export class TypertGatewayService extends Service implements TypertGateway {
         { field: 'result' },
       )
     }
-    return cancellableStream(source, prepared.endpoint, prepared.invocation)
+    return cancellableStream(source, prepared.endpoint, prepared.invocation, prepared.admit)
   }
 
   private async dispatchRpc(
@@ -799,6 +802,7 @@ export class TypertGatewayService extends Service implements TypertGateway {
     const descriptor = this.resolveDescriptor(request.namespace, request.method, endpoint)
     assertExactArguments(request.args, descriptor, endpoint)
     const validated = validateArguments(descriptor, request.args, endpoint)
+    let admit: (() => void) | undefined
     // Access precedes lookup resolution, so a refused call activates nothing.
     // oxlint-disable-next-line typescript/no-unnecessary-condition -- other packages merge non-owner kinds into PrincipalMap.
     if (request.peer.principal.kind !== 'owner') {
@@ -809,20 +813,23 @@ export class TypertGatewayService extends Service implements TypertGateway {
         validated,
         request.signal ?? NEVER_ABORTED_SIGNAL,
       )
-      const decision: RemoteAccessDecision = resources === undefined
-        ? { kind: 'deny', reason: 'resource-invalid' }
-        : this.ctx.remoteAccess.decide({
-          principal: request.peer.principal,
-          action: `${descriptor.namespace}/${descriptor.method}`,
-          resources,
-          args: validated,
-        })
-      if (decision.kind === 'deny') {
-        throw new RemoteError('remote-access/denied', `remote access: ${endpoint}: access denied (${decision.reason})`, {
-          action: endpoint,
-          reason: decision.reason,
-        })
+      admit = () => {
+        const decision: RemoteAccessDecision = resources === undefined
+          ? { kind: 'deny', reason: 'resource-invalid' }
+          : this.ctx.remoteAccess.decide({
+            principal: request.peer.principal,
+            action: `${descriptor.namespace}/${descriptor.method}`,
+            resources,
+            args: validated,
+          })
+        if (decision.kind === 'deny') {
+          throw new RemoteError('remote-access/denied', `remote access: ${endpoint}: access denied (${decision.reason})`, {
+            action: endpoint,
+            reason: decision.reason,
+          })
+        }
       }
+      admit()
     }
     const receiverContext = await this.resolveReceiverContext(descriptor, validated, endpoint)
     const receiver: unknown = receiverContext.get(descriptor.service)
@@ -872,6 +879,7 @@ export class TypertGatewayService extends Service implements TypertGateway {
       args,
       method: method as (...args: never[]) => unknown,
       invocation,
+      ...(admit === undefined ? {} : { admit }),
     }
   }
 
@@ -1319,6 +1327,7 @@ async function *cancellableStream(
   source: Iterable<unknown> | AsyncIterable<unknown>,
   endpoint: string,
   invocation: GatewayInvocation,
+  admit?: () => void,
 ): AsyncGenerator {
   const { signal } = invocation
   const asyncFactory: unknown = Reflect.get(source, Symbol.asyncIterator)
@@ -1334,6 +1343,7 @@ async function *cancellableStream(
   try {
     while (true) {
       if (signal.aborted) throw streamAbortFailure(endpoint, signal.reason)
+      admit?.()
       // Reusing a pending cancellation promise retains every completed race.
       const aborted = new Promise<never>((_resolve, reject) => { rejectAbort = reject })
       // next() can abort and throw synchronously before the race subscribes.
@@ -1341,6 +1351,9 @@ async function *cancellableStream(
       const next = await Promise.race([Promise.resolve(iterator.next()), aborted])
       rejectAbort = undefined
       if (next.done === true) return
+      // A binding may be revoked while the producer waits for its next item.
+      // Never release that item using only the original opening decision.
+      admit?.()
       yield next.value
     }
   } finally {
