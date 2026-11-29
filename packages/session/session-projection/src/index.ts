@@ -231,7 +231,7 @@ export class SessionProjectionRegistry extends Service {
    * @returns the exact disposer that unregisters this unit.
    */
   register<
-    K extends keyof SessionProjectionMap,
+    K extends keyof SessionProjectionMap & keyof SessionProjectionStateMap,
     S extends SessionProjectionStateMap[K],
   >(
     definition: Omit<ProjectionDefinition<K, S>, 'wire'> & {

@@ -432,6 +432,15 @@ export type SurfaceIntent<T extends SurfaceEventType = SurfaceEventType> = {
 })
 
 /**
+ * Envelope metadata for a log-only event. External/plugin event vocabularies
+ * use `ignorable: true` when readers that do not know the event may safely
+ * skip it without changing Session reconstruction semantics.
+ */
+export interface LogIntent {
+  readonly ignorable?: true
+}
+
+/**
  * One immutable entry in the session log.
  *
  * A proper discriminated union over `type` (not independent `type`/`data`
