@@ -607,6 +607,8 @@ export interface ComposerBarInjected {
    * @param failureSeq - sequence of the displayed failed turn/end.
    */
   retry: ((failureSeq: SessionSeq) => void) | undefined
+  /** Verify the saved original prompt; never retry generation or resend draft content. */
+  reconcileOriginal?: (() => Promise<void>) | undefined
   hooks: {
     /** Readable sequence while the fixed Stop command is registered. */
     stopShortcut: ObservableSnapshot<readonly string[]>

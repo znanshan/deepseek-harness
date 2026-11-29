@@ -569,6 +569,7 @@ export function apply(ctx: Context, config: Config = Config({})): void {
           },
         stop: () => { stop(sessionId) },
         retry: (failureSeq) => { inputHub.retry(sessionId, failureSeq) },
+        reconcileOriginal: () => inputHub.reconcileOriginal(sessionId),
         hooks: {
           stopShortcut,
           busyEnter: submissionPolicy.busyEnter,

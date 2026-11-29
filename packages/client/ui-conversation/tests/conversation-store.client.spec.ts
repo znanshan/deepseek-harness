@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { DraftSnapshot } from '../src/client/contract/draft-editor.ts'
-import { createConversationStore, readConversationDraft, readConversationViewPreference } from '../src/client/stores.ts'
+import { createConversationStore, createDraftOwner, readConversationDraft, readConversationViewPreference } from '../src/client/stores.ts'
 
 const KEY = 'dsh.conversation'
 const VIEW_KEY = 'dsh.conversation-view'
@@ -17,6 +17,34 @@ afterEach(() => {
 })
 
 describe('createConversationStore', () => {
+  it('reconciles only an exact saved draft generation and preserves a same-text successor', async () => {
+    vi.stubGlobal('navigator', { locks: { request: async (_name: string, ...args: unknown[]) => {
+      const fn = args.at(-1) as (lock: object) => unknown
+      return fn({})
+    } } })
+    const id = 'original-reconcile' as SessionId
+    const key = `${KEY}.${id}`
+    const seed = (generation: string) => localStorage.setItem(key, JSON.stringify({
+      draft: { text: 'original', references: [] }, generation,
+    }))
+    seed('original-generation')
+    const owner = createDraftOwner(id)!
+    expect(await owner.settleOriginal('original-generation', () => false)).toBe('unconfirmed')
+    expect(readConversationDraft(id).text).toBe('original')
+    seed('successor-generation')
+    const successor = localStorage.getItem(key)
+    expect(await owner.settleOriginal('original-generation', () => true)).toBe('preserved')
+    expect(localStorage.getItem(key)).toBe(successor)
+    seed('original-generation')
+    const reopened = createDraftOwner(id)!
+    expect(await reopened.settleOriginal('original-generation', () => true)).toBe('cleared')
+    expect(readConversationDraft(id).text).toBe('')
+    expect(JSON.parse(localStorage.getItem(key)!).generation).not.toBe('original-generation')
+    localStorage.setItem(key, '{invalid')
+    expect(await reopened.settleOriginal('original-generation', () => true)).toBe('unconfirmed')
+    expect(localStorage.getItem(key)).toBe('{invalid')
+  })
+
   it('never restores a stale draft when another live instance changes only its View', () => {
     const sessionId = 'same-session' as SessionId
     const writer = createConversationStore().create(sessionId)

@@ -96,6 +96,34 @@ export class DraftOwner {
     return this.pending
   }
 
+  /**
+   * Settle a confirmed original's saved generation, without deriving identity
+   * from current editor text. Never erase a successor, unknown storage, or
+   * a draft whose local owner changed before the write cut.
+   */
+  async settleOriginal(
+    generation: string | undefined, current: () => boolean,
+  ): Promise<'cleared' | 'preserved' | 'unconfirmed'> {
+    if (generation === undefined) return 'preserved'
+    const locks = browserLocks()
+    if (locks === undefined) return 'unconfirmed'
+    try {
+      return await locks.request(this.key + ':submit', { ifAvailable: true }, async (lock) => {
+        if (lock === null || !await this.pending || !current()) return 'unconfirmed'
+        return this.mutate(() => {
+          const raw = localStorage.getItem(this.key)
+          const actual = generationOf(decodeRecord(raw))
+          if (!current() || actual === undefined) return 'unconfirmed'
+          if (actual !== generation) return 'preserved'
+          if (this.expected !== raw) return 'unconfirmed'
+          this.replace(EMPTY_DRAFT)
+          this.desired = JSON.stringify(EMPTY_DRAFT)
+          return 'cleared'
+        })
+      })
+    } catch { return 'unconfirmed' }
+  }
+
   /** Reserve one exact saved generation before dispatch. A newer valid
    * generation is a successor to preserve, even when its text is identical. */
   async admit(

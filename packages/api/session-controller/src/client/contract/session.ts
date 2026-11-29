@@ -106,6 +106,14 @@ export interface ISession {
     requestId?: SessionRequestId,
   ): Promise<RemoteResult<{ accepted: true }>>
   /**
+   * Reconcile the saved original browser intent, without sending content again.
+   * Only an exact durable receipt permits the caller's draft settlement.
+   * Absent on alternate Session faces that do not support browser intent recovery.
+   */
+  reconcilePrompt?(
+    settle: (draftGeneration: string | undefined) => Promise<boolean>, signal?: AbortSignal,
+  ): Promise<RemoteResult<{ accepted: true }>>
+  /**
    * Resolve one stored image using this Session's gateway permission scope.
    * @param attachment - complete image reference from the folded session log.
    * @returns the supplied reference after storage verification, and decoded bytes.
