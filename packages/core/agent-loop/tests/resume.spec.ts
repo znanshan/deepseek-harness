@@ -2,7 +2,7 @@ import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
 import { ToolCallId, createMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
 import { afterEach, describe, expect, it, vi, type MockInstance } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
-import { appendFile, mkdtemp, readdir, rm } from 'node:fs/promises'
+import { appendFile, mkdtemp, readdir, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import LlmRuntime from '@deepseek-ai/dsh-llm'
@@ -105,6 +105,7 @@ function waitForIdle(ctx: Context, agent: Agent): Promise<void> {
       if (subject === agent && status === 'idle') { dispose(); resolve() }
     })
   })
+
 }
 
 /** Fail a lifecycle regression promptly instead of waiting for Vitest's suite timeout. */
@@ -124,6 +125,37 @@ function throwUnknown(value: unknown): never {
 }
 
 describe('the session-persistence Agent Note: AgentLoop factory create/resume', () => {
+  it('admits the actual detached recovery cut before any semantic or physical repair', async () => {
+    const id = SessionId('guarded-interrupted')
+    const { ctx: seed, root } = await persistentHarness(new MockAdapter([]))
+    await seedStoredSession(seed, id, [{ type: 'turn/start', seq: SessionSeq(0), time: 1, data: { turn: 1 } }])
+    const path = (await seed.sessionPersistence.stat(id))!.location!.path
+    await seed.fiber.dispose()
+    const ctx = await mountPersistentHarness(root, new MockAdapter([]))
+    try {
+      const before = await readFile(path)
+      const admit = vi.fn((session: Session) => {
+        expect(session.id).toBe(id)
+        expect(session.snapshotEvents().map(e => e.type)).toContain('turn/end')
+        expect(ctx.sessions.get(id)).toBeUndefined()
+        expect(ctx.agents.get(id)).toBeUndefined()
+        return false
+      })
+      const guarded = ctx.agents.resume({ resumeSessionId: id, admitResume: admit })
+        .then(async (handle) => { await handle.dispose(); return 'unexpected resume' })
+      await expect(guarded).rejects.toThrow(/resume admission denied/i)
+      expect(admit).toHaveBeenCalledOnce()
+      expect(await readFile(path)).toEqual(before)
+      expect(ctx.agents.get(id)).toBeUndefined()
+      expect(ctx.sessions.get(id)).toBeUndefined()
+      const handle = await ctx.agents.resume({ resumeSessionId: id, admitResume: () => true })
+      await handle.dispose()
+      const events = await readStoredEvents(ctx, id)
+      expect(events.map(e => e.type)).toEqual(['turn/start', 'turn/end', 'session/end-seed'])
+      expect(events[1]).toMatchObject({ data: { reason: { kind: 'interrupted' } } })
+    } finally { await ctx.fiber.dispose() }
+  })
+
   it('normalizes a non-Error resume publication failure for rollback and releases the write handle', async () => {
     const sessionId = SessionId('unknown-resume-failure-s')
     const root = await persistSession(sessionId)
@@ -588,12 +620,20 @@ describe('the session-persistence Agent Note: AgentLoop factory create/resume', 
     // Crash artifact: a half-written record with no trailing newline.
     const logs = (await readdir(root, { recursive: true })).filter(name => name.endsWith('.jsonl'))
     expect(logs).toHaveLength(1)
-    await appendFile(join(root, logs[0] as string), '{"type":"assistant/chunk","seq":1,"ti')
+    const path = join(root, logs[0] as string)
+    await appendFile(path, '{"type":"assistant/chunk","seq":1,"ti')
+    const before = await readFile(path)
 
     // Resume truncates the torn tail under its write open, then appends the
     // closers immediately after the committed prefix — no gap, no fragment.
     const ctx2 = await mountPersistentHarness(root, new MockAdapter([]), 'none')
-    const handle = await ctx2.agents.resume({ resumeSessionId: sessionId })
+    const rejected = ctx2.agents.resume({ resumeSessionId: sessionId, admitResume: () => false })
+      .then(async (handle) => { await handle.dispose(); return 'unexpected resume' })
+    await expect(rejected).rejects.toThrow(/resume admission denied/i)
+    expect(await readFile(path)).toEqual(before)
+    expect(ctx2.sessions.get(sessionId)).toBeUndefined()
+    expect(ctx2.agents.get(sessionId)).toBeUndefined()
+    const handle = await ctx2.agents.resume({ resumeSessionId: sessionId, admitResume: () => true })
     expect(handle.agent.session.snapshotEvents().map(event => event.type))
       .toEqual(['turn/start', 'turn/end', 'session/end-seed'])
     await handle.dispose()

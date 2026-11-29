@@ -99,6 +99,13 @@ export interface CreateAgentOptions {
   /** Optional creation-only cancellation signal; detached before the returned handle becomes visible. */
   readonly signal?: AbortSignal
   /**
+   * Trusted synchronous admission of the detached, balanced Session restored
+   * under the actual current-format writer claim. Only literal true admits
+   * recovery before any repair append or publication. Do not mutate or retain
+   * the Session. Migration and revision drift are refused.
+   */
+  readonly admitResume?: (session: Session) => boolean
+  /**
    * Creation-time composition of the agent's scoped world. The factory awaits
    * setup after minting `agentCtx`, entering the SessionStore, and completing
    * `session/created`. The Session

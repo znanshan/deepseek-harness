@@ -788,8 +788,15 @@ export class AgentLoop extends Service implements AgentFactory {
         try {
           // Taking write ownership FIRST excludes a concurrent resume of the
           // same id (in this process, a live agent's handle holds the claim).
+          const snapshot = options.admitResume === undefined ? undefined
+            : await raceAbortCall(() => persistence.stat(id, { signal: fused }), fused, id)
+          if (options.admitResume !== undefined && snapshot?.formatStatus !== 'current') {
+            throw new Error('Session resume admission denied')
+          }
           handle = await raceAbortCall(
-            () => persistence.open(id, 'write', { signal: fused }),
+            () => persistence.open(id, 'write', {
+              signal: fused, ...snapshot === undefined ? {} : { expectedCurrentRevision: snapshot.revision },
+            }),
             fused,
             id,
             (abandoned) => { void abandoned.close() },
@@ -802,13 +809,18 @@ export class AgentLoop extends Service implements AgentFactory {
           fused.throwIfAborted()
           const persisted = coldRead.events
           const closers = interruptedTurnClosers(persisted)
-          if (closers.length > 0) await handle.append(closers)
+          if (options.admitResume === undefined && closers.length > 0) await handle.append(closers)
           preparation = SessionPreparation.create(this.runtime.ctx.sessions.prepare(id, {
             seed: [...persisted, ...closers],
             meta: structuredClone(handle.header),
             inheritedEventCount: handle.inheritedEventCount,
             eventState: coldRead.eventState,
           }))
+          if (options.admitResume !== undefined) {
+            if (options.admitResume(preparation.session) !== true) throw new Error('Session resume admission denied')
+            fused.throwIfAborted()
+            if (closers.length > 0) await handle.append(closers)
+          }
           stored = { handle, storedCount: persisted.length + closers.length }
           await this.appendUnstoredSuffix(stored, preparation.session)
         } finally {
