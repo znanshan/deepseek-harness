@@ -91,7 +91,7 @@ it('waits for injected consumer teardown, persists its final event, and releases
     const before = await readFile(path, 'utf8')
     expect(before).toContain('turn/start')
     expect(before).not.toContain('turn/end')
-    const routedEvents = ['session/event', 'session/flush', 'session/disposed'] as const
+    const routedEvents = ['session/created', 'session/event', 'session/flush', 'session/disposed'] as const
     for (const event of routedEvents) expect(ctx.events.dispatch('emit', [event])).toHaveLength(1)
 
     unload = provider.fiber!.dispose().then(() => { unloadFinished = true })

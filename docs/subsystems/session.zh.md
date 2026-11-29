@@ -550,6 +550,15 @@ declare class Session {
     projections?: readonly SessionMessageProjection[],
     ): Session;
   /**
+   * Verify an externally supplied persistence slice against this exact
+   * append-only Session. This owner check returns no historical events;
+   * a writer uses it to prove continuity, not to expose arbitrary reads.
+   * @param offset - first sequence in the supplied slice.
+   * @param events - the writer's independently obtained events.
+   * @returns whether the entire supplied slice matches this Session.
+   */
+  matchesPersistenceSlice(offset: SessionLogOffset, events: readonly SessionEvent[]): boolean;
+  /**
    * Return the immutable event stored at one exact sequence number.
    * @deprecated Existing logic may remain unmigrated for now, but new calls are prohibited.
    * See the [Agent Note](../../../../.agents/notes/implemented/architecture/2026-09-09-deprecate-synchronous-session-event-reads.md).

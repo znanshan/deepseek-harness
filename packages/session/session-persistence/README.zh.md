@@ -52,7 +52,7 @@ await ctx.sessionPersistence.flush()                           // backend-wide d
 
 `create` 与 `open(id, 'write')` 取得进程内单写者所有权：在持有者活跃期间第二次以写模式打开会以 `SessionAlreadyOwnedError` 拒绝，对已占用 id 执行 `create` 会以 `SessionAlreadyExistsError` 拒绝，在 `read` 句柄上执行修改会以 `SessionReadOnlyError` 拒绝——一种句柄类型，运行时拒绝。对已关闭句柄的任何操作会以 `SessionHandleClosedError` 拒绝，`SessionOwnershipLostError` 标记写所有权已永久丢失的写句柄（关闭并重新打开）。已创建的会话自 `create` 完成之刻起即可在本进程内被观察到，而后端可以把物理实体化推迟到第一次 `append` 或 `flush`；其他进程只能看到已实体化的会话，一个在崩溃前从未实体化的会话等于从未存在。
 
-受限 `open(id, 'write', { expectedCurrentRevision })` 必须在写者 claim 内取得实际当前格式代际，匹配传入的不透明 revision；不匹配须在迁移发布前拒绝。该参数不适用于读句柄；普通可信写打开保留迁移路径。
+受限 `open(id, 'write', { expectedCurrentRevision })` 必须在写者 claim 内取得实际当前格式代际，匹配传入的不透明 revision；不匹配须在迁移发布前拒绝。该参数不适用于读句柄；普通可信写打开保留迁移路径。在 claim owner 显式追加非空批次或成功 flush 前，共享与路由屏障拒绝而不代为授权恢复；未获准修改的 close 不修复。
 
 ### 实时写路径与关闭排空
 
@@ -60,7 +60,7 @@ await ctx.sessionPersistence.flush()                           // backend-wide d
 
 ### 恢复与崩溃恢复
 
-持久化返回物理上有效的日志；语义修复属于读方。中途崩溃的会话保留其未闭合的最终轮次——单个轮次可能很大，而这些事件在崩溃前已持久追加；只有从未确认的撕裂尾部中不完整的碎片会被丢弃——从中恢复的完整记录由写路径在句柄的第一次新 append 之前持久重写。恢复（agent-loop）通过其写句柄读取已存储日志，计算 `interruptedTurnClosers`——合成 `tool/result` 错误、任何未闭合的 `step/end`，以及 `turn/end {interrupted}`——并把它们作为普通批次通过同一句柄追加。只读观察方（session-query）仅在内存中用同样的 closer 配平被中断的冷日志。
+持久化返回物理上有效的日志；语义修复属于读方。中途崩溃的会话保留其未闭合的最终轮次——单个轮次可能很大，而这些事件在崩溃前已持久追加；只有从未确认的撕裂尾部中不完整的碎片会被丢弃——从中恢复的完整记录由写路径在句柄的第一次新 append 或获准显式 flush 前持久重写。恢复（agent-loop）通过其写句柄读取已存储日志，计算 `interruptedTurnClosers`——合成 `tool/result` 错误、任何未闭合的 `step/end`，以及 `turn/end {interrupted}`——并把它们作为普通批次通过同一句柄追加。只读观察方（session-query）仅在内存中用同样的 closer 配平被中断的冷日志。
 
 ### 失败与恢复
 

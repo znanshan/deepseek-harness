@@ -21,17 +21,17 @@
   en: 170892270261aae0
   zh: 7daf1edd4f764409
 /deepseek-ai-dsh-session-persistence/use-this-package/what-the-service-provides:
-  en: c10b9c7d9bad305c
+  en: c9d55d576a6102ca
   zh: 0e9c391e9df37da6
 /deepseek-ai-dsh-session-persistence/use-this-package/ownership-and-visibility:
-  en: ae006b5ad8a63176
-  zh: a5642ee7c41cd79d
+  en: 1aba8864387afa42
+  zh: 22a303dadc1a7486
 /deepseek-ai-dsh-session-persistence/use-this-package/the-live-write-path-and-shutdown-drain:
   en: 282c5bc8a391159f
   zh: 96682e345ef301f6
 /deepseek-ai-dsh-session-persistence/use-this-package/resuming-and-crash-recovery:
-  en: 08b09dce0bcf47c8
-  zh: b6c5926d6e440a7b
+  en: ddb3b25f2b58d992
+  zh: ef2d0e0195a4afc8
 /deepseek-ai-dsh-session-persistence/use-this-package/failures-and-recovery:
   en: 3b536d66137e8f2a
   zh: e1f0fbbad61f515e

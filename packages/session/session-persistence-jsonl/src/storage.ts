@@ -11,7 +11,9 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import { errorChain } from '@deepseek-ai/dsh-llm'
-import type { Session, SessionEvent, SessionHeader, SessionId, SessionLogOffset } from '@deepseek-ai/dsh-session'
+import { SessionLogOffset } from '@deepseek-ai/dsh-session'
+import type { Session, SessionEvent, SessionHeader, SessionId } from '@deepseek-ai/dsh-session'
+import { isDeepStrictEqual } from 'node:util'
 import {
   assertContiguous,
   SessionAlreadyExistsError,
@@ -78,6 +80,8 @@ export interface StorageHandleState {
   inheritedEventCount: SessionLogOffset
   /** The validated stored prefix from a write open, served to reads until the first append. */
   primed?: SessionHandleReadResult | undefined
+  /** A guarded open awaits an explicit mutation by the claim owner. */
+  guardedRecovery?: boolean | undefined
 }
 
 /**
@@ -97,6 +101,9 @@ export class JsonlSessionHandle implements SessionHandle {
   /** Set when a drain failed; the automatic timer stays quiet until the next drain. */
   private drainPaused = false
   private draining: Promise<void> | undefined
+  /** The first exact live lifecycle owns this route until the handle closes. */
+  private liveSession: Session | undefined
+  private verifiedLiveCursor = -1
 
   constructor(
     private readonly storage: JsonlHandleStorage,
@@ -113,13 +120,51 @@ export class JsonlSessionHandle implements SessionHandle {
     return this.state.inheritedEventCount
   }
 
-  /** The routed checkpoint must cover the live prefix captured at dispatch. */
-  async flushRoutedPrefix(required: SessionLogOffset): Promise<void> {
+  /** Bind a route once; equal ids do not make two Session objects interchangeable. */
+  bindLive(session: Session): boolean {
+    if (this.state.guardedRecovery === true) return false
+    if (this.liveSession !== undefined) return this.liveSession === session
+    if (session.id !== this.id || session.inheritedEventCount !== this.inheritedEventCount
+      || !isDeepStrictEqual({ ...session.header, delegationDepth: session.header.delegationDepth ?? 0 },
+        { ...this.header, delegationDepth: this.header.delegationDepth ?? 0 })) return false
+    this.liveSession = session
+    if (this.state.cursor === 0) this.verifiedLiveCursor = 0
+    return true
+  }
+
+  ownsLive(session: Session): boolean {
+    return this.liveSession === session
+  }
+
+  /** The routed checkpoint must cover the actual live prefix captured at dispatch. */
+  async flushRoutedPrefix(session: Session, required: SessionLogOffset): Promise<void> {
+    this.assertRecoveryAdmitted()
+    if (!this.bindLive(session)) throw new Error(`session "${this.id}": routed writer belongs to a different live Session`)
     await this.drainLive()
-    if (this.state.cursor < required) {
-      throw new Error(`session "${this.id}": routed writer missing required prefix (${this.state.cursor} < ${required})`)
+    await this.run('flush', async () => {
+      if (this.state.cursor < required) {
+        throw new Error(`session "${this.id}": routed writer missing required prefix (${this.state.cursor} < ${required})`)
+      }
+      await this.verifyLivePrefix(session)
+      await this.flushStorage()
+    })
+  }
+
+  /** Only a matching externally loaded prefix establishes route continuity. */
+  private async verifyLivePrefix(session: Session): Promise<void> {
+    if (!this.ownsLive(session)) throw new Error(`session "${this.id}": routed writer belongs to a different live Session`)
+    if (this.verifiedLiveCursor === this.state.cursor) return
+    let prefix = this.state.primed?.events
+    if (prefix === undefined && this.state.materialized) {
+      const path = await this.storage.resolveCurrentLog(this.id)
+      if (path === undefined) throw new SessionPersistenceNotFoundError(this.id)
+      prefix = (await this.storage.readStoredLog(path, this.id)).events
     }
-    await this.flush()
+    prefix ??= []
+    if (prefix.length !== this.state.cursor || !session.matchesPersistenceSlice(SessionLogOffset(0), prefix)) {
+      throw new Error(`session "${this.id}": persisted prefix differs from live Session`)
+    }
+    this.verifiedLiveCursor = this.state.cursor
   }
 
   /**
@@ -206,7 +251,9 @@ export class JsonlSessionHandle implements SessionHandle {
     const batch = materializeAppendBatch(events)
     return this.run('append', async () => {
       options?.signal?.throwIfAborted()
+      if (batch.length > 0) this.verifiedLiveCursor = -1
       await this.persistContiguous(batch)
+      if (batch.length > 0) this.state.guardedRecovery = false
     })
   }
 
@@ -218,15 +265,35 @@ export class JsonlSessionHandle implements SessionHandle {
   flush(options?: SessionHandleFlushOptions): Promise<void> {
     return this.run('flush', async () => {
       options?.signal?.throwIfAborted()
-      if (this.access !== 'write') throw new SessionReadOnlyError(this.id, 'flush')
-      if (this.state.materialized) {
-        await this.storage.confirmWriteBarrier(this.header)
-        return
-      }
-      await this.ensureLease()
-      await this.storage.persistHeader(this.header, this.state.inheritedEventCount)
-      this.state.materialized = true
+      await this.flushStorage()
+      this.state.guardedRecovery = false
     })
+  }
+
+  /** A service-wide sweep cannot authorize mutation of a detached recovery claim. */
+  async flushTracked(): Promise<void> {
+    await this.drainLive()
+    await this.run('flush', async () => {
+      this.assertRecoveryAdmitted()
+      await this.flushStorage()
+    })
+  }
+
+  private assertRecoveryAdmitted(): void {
+    if (this.state.guardedRecovery === true) throw new Error(`session "${this.id}": recovery mutation is not admitted`)
+  }
+
+  /** Explicit barriers settle recovered bytes, even without new semantic events. */
+  private async flushStorage(): Promise<void> {
+    if (this.access !== 'write') throw new SessionReadOnlyError(this.id, 'flush')
+    if (this.state.materialized) {
+      await this.storage.confirmWriteBarrier(this.header)
+      await this.settleRecoveredTail()
+      return
+    }
+    await this.ensureLease()
+    await this.storage.persistHeader(this.header, this.state.inheritedEventCount)
+    this.state.materialized = true
   }
 
   /**
@@ -289,7 +356,8 @@ export class JsonlSessionHandle implements SessionHandle {
    * @param reportBackgroundFailure - observes a deadline-driven drain failure
    *   (the events stay buffered; the next {@link drainLive} retries loudly).
    */
-  enqueueLive(event: SessionEvent, reportBackgroundFailure: (error: unknown) => void): void {
+  enqueueLive(session: Session, event: SessionEvent, reportBackgroundFailure: (error: unknown) => void): void {
+    if (!this.bindLive(session)) return
     this.buffered.push(structuredClone(event))
     if (this.batchTimer !== undefined || this.drainPaused) return
     this.batchTimer = setTimeout(() => {
@@ -323,7 +391,14 @@ export class JsonlSessionHandle implements SessionHandle {
         // while-guard saw is still here when the chained turn runs.
         const batch = this.buffered.splice(0)
         try {
+          const session = this.liveSession
+          if (session === undefined) throw new Error('routed write has no live Session')
+          await this.verifyLivePrefix(session)
+          if (!session.matchesPersistenceSlice(SessionLogOffset(this.state.cursor), batch)) {
+            throw new Error(`session "${this.id}": routed batch differs from live Session`)
+          }
           await this.persistContiguous(materializeAppendBatch(batch))
+          this.verifiedLiveCursor = this.state.cursor
         } catch (error: unknown) {
           this.buffered = batch.concat(this.buffered)
           this.drainPaused = true
@@ -354,6 +429,15 @@ export class JsonlSessionHandle implements SessionHandle {
         }
       }
     }
+    await this.settleRecoveredTail()
+    await this.storage.persistBatch(this.header, batch, this.state.materialized, this.state.inheritedEventCount)
+    this.state.materialized = true
+    this.state.cursor += batch.length
+    this.state.primed = undefined
+    this.observedLength = this.state.cursor
+  }
+
+  private async settleRecoveredTail(): Promise<void> {
     // Commit any pending torn-tail repair first, clearing each step's state
     // only once it lands so a failed step retries on the next mutation:
     // truncate the torn bytes, then durably rewrite the complete events
@@ -368,11 +452,6 @@ export class JsonlSessionHandle implements SessionHandle {
       }
       this.state.recoveredTail = undefined
     }
-    await this.storage.persistBatch(this.header, batch, this.state.materialized, this.state.inheritedEventCount)
-    this.state.materialized = true
-    this.state.cursor += batch.length
-    this.state.primed = undefined
-    this.observedLength = this.state.cursor
   }
 
   /**
@@ -520,9 +599,12 @@ export class JsonlBackendTracker {
    * @param handle - the just-constructed handle.
    * @returns the same handle, for construction-site chaining.
    */
-  adopt(handle: JsonlSessionHandle): JsonlSessionHandle {
+  adopt(handle: JsonlSessionHandle, live?: Session): JsonlSessionHandle {
     this.openHandles.add(handle)
-    if (handle.access === 'write') this.writers.set(handle.id, handle)
+    if (handle.access === 'write') {
+      if (live !== undefined) handle.bindLive(live)
+      this.writers.set(handle.id, handle)
+    }
     return handle
   }
 
@@ -551,8 +633,7 @@ export class JsonlBackendTracker {
     for (const writer of [...this.writers.values()]) {
       if (writer === null) continue // a claim mid-construction routes nothing yet
       try {
-        await writer.drainLive()
-        await writer.flush()
+        await writer.flushTracked()
       } catch (error: unknown) {
         // A handle closed during the sweep counts as flushed: close itself
         // drained the routed buffer durably before refusing this flush.
@@ -588,8 +669,11 @@ export class JsonlBackendTracker {
         }
         if (errors.length > 0) throw new AggregateError(errors, `${name} dispose failed`)
       }
+      yield ctx.on('session/created', (session: Session) => {
+        writers.get(session.id)?.bindLive(session)
+      })
       yield ctx.on('session/event', (session: Session, event) => {
-        writers.get(session.id)?.enqueueLive(event, (error) => {
+        writers.get(session.id)?.enqueueLive(session, event, (error) => {
           ctx.logger.warn(`session-persistence: background write for session "${session.id}" failed (buffered events retained): ${String(error)}`)
         })
       })
@@ -603,12 +687,14 @@ export class JsonlBackendTracker {
           }
           return
         }
-        await writer.flushRoutedPrefix(session.seq)
-        if (writers.get(session.id) !== writer) throw new Error(`session "${session.id}": routed writer changed during checkpoint`)
+        await writer.flushRoutedPrefix(session, session.seq)
+        if (writers.get(session.id) !== writer || !writer.ownsLive(session) || ctx.get('sessions')?.get(session.id) !== session) {
+          throw new Error(`session "${session.id}": routed writer changed during checkpoint`)
+        }
       })
       yield ctx.on('session/disposed', (session: Session) => {
         const writer = writers.get(session.id)
-        if (writer === null || writer === undefined) return
+        if (writer === null || writer === undefined || !writer.ownsLive(session)) return
         writer.close().catch((error: unknown) => {
           ctx.logger.warn(`session-persistence: final drain for session "${session.id}" failed: ${String(error)}`)
         })

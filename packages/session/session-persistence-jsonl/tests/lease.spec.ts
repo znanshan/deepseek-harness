@@ -17,7 +17,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
-import { SESSION_FORMAT_VERSION, SessionId, SessionSeq } from '@deepseek-ai/dsh-session'
+import { SESSION_FORMAT_VERSION, Session, SessionId, SessionSeq } from '@deepseek-ai/dsh-session'
 import type { SessionHeader } from '@deepseek-ai/dsh-session'
 import {
   SessionAlreadyExistsError,
@@ -393,7 +393,9 @@ describe('cross-process write lock', () => {
 
     vi.spyOn(backend as unknown as { persistBatch: () => Promise<void> }, 'persistBatch')
       .mockRejectedValueOnce(new Error('injected drain refusal'))
-    holder.enqueueLive({ type: 'turn/start', seq: SessionSeq(2), time: 3, data: { turn: 2 } }, () => {})
+    const event = { type: 'turn/start', seq: SessionSeq(2), time: 3, data: { turn: 2 } } as const
+    const session = Session.create(holder.id, [...EVENTS, event], holder.header)
+    holder.enqueueLive(session, event, () => {})
     failReleaseOnce()
     const outcome = await holder.close().then(() => undefined, (error: unknown) => error)
     expect(outcome).toBeInstanceOf(AggregateError)

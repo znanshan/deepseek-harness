@@ -5,7 +5,7 @@ import { appendFile, mkdtemp, mkdir, rm, readFile, writeFile, readdir, stat, sym
 import { tmpdir } from 'node:os'
 import { dirname, join, relative, resolve } from 'node:path'
 import { scheduler } from 'node:timers/promises'
-import { SESSION_FORMAT_VERSION, SessionLogOffset, SessionSeq, SessionId } from '@deepseek-ai/dsh-session'
+import { SESSION_FORMAT_VERSION, Session, SessionLogOffset, SessionSeq, SessionId } from '@deepseek-ai/dsh-session'
 import type { SessionEvent, SessionHeader } from '@deepseek-ai/dsh-session'
 import type { SessionPersistence } from '@deepseek-ai/dsh-session-persistence'
 import * as JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
@@ -1499,7 +1499,8 @@ describe('JsonlSessionPersistence: durability and crash semantics', () => {
     const closing = handle.close()
     // A concurrently unwinding producer routes more events while close waits
     // on the blocked chain; the close loop must still drain them.
-    for (const event of rest) handle.enqueueLive(event, () => {})
+    const session = Session.create(m.id, oneTurnLog(), m)
+    for (const event of rest) handle.enqueueLive(session, event, () => {})
     gate.resolve(undefined)
     await inflight
     await closing

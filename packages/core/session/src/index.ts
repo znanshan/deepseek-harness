@@ -8,6 +8,7 @@
 
 import { Context, Service } from '@deepseek-ai/cordis'
 import { isAbsolute } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import { assertNever, deepFreeze, snapshotJsonValue } from '@deepseek-ai/dsh-util-values'
 import { scopeOf, scopeTarget } from '@deepseek-ai/dsh-scope'
@@ -734,6 +735,19 @@ export class Session {
 
   /** Cached immutable full snapshot of the private append-only log. */
   private eventsSnapshot: readonly SessionEvent[] | undefined
+
+  /**
+   * Verify an externally supplied persistence slice against this exact
+   * append-only Session. This owner check returns no historical events;
+   * a writer uses it to prove continuity, not to expose arbitrary reads.
+   * @param offset - first sequence in the supplied slice.
+   * @param events - the writer's independently obtained events.
+   * @returns whether the entire supplied slice matches this Session.
+   */
+  matchesPersistenceSlice(offset: SessionLogOffset, events: readonly SessionEvent[]): boolean {
+    if (!Number.isSafeInteger(offset) || offset < 0 || offset + events.length > this.log.length) return false
+    return events.every((event, index) => isDeepStrictEqual(event, this.log[offset + index]))
+  }
 
   /**
    * Return the immutable event stored at one exact sequence number.

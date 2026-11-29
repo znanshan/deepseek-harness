@@ -1,10 +1,10 @@
 import { Context } from '@deepseek-ai/cordis'
 import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
 import * as Jsonl from '@deepseek-ai/dsh-session-persistence-jsonl'
-import { mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { appendFile, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { generationLogPath } from '../src/format.ts'
 
 describe.each(['none', 'zstd'] as const)('routed checkpoint (%s)', (compression) => {
@@ -31,6 +31,85 @@ describe.each(['none', 'zstd'] as const)('routed checkpoint (%s)', (compression)
       session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
       await expect(ctx.sessions.flush(session)).rejects.toThrow(/no active routed writer/)
       expect(await readFile(path)).toEqual(before)
+    } finally { await dispose() }
+  })
+
+  it('never transfers the old writer to another live object with the same id and header', async () => {
+    const { ctx, root, dispose } = await harness()
+    try {
+      const original = ctx.sessions.prepare(SessionId('replacement-route'))
+      const detach = ctx.sessions.enter(original)
+      ctx.sessions.announce(original)
+      const writer = await ctx.sessionPersistence.create(original.header)
+      original.append('turn/start', { turn: 1 })
+      await ctx.sessions.flush(original)
+      const path = generationLogPath(root, original.header.cwd, original.id, original.header.version, compression)
+      const before = await readFile(path)
+      // Hold the old writer across disposal so a new lifecycle overlaps it.
+      const close = vi.spyOn(writer, 'close').mockResolvedValue(undefined)
+      detach()
+      const replacement = ctx.sessions.prepare(original.id, { meta: original.header, seed: original.snapshotEvents() })
+      const remove = ctx.sessions.enter(replacement)
+      try {
+        ctx.sessions.announce(replacement)
+        replacement.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+        await expect(ctx.sessions.flush(replacement)).rejects.toThrow(/different live Session/)
+        await ctx.sessionPersistence.flush()
+        expect(await readFile(path)).toEqual(before)
+      } finally {
+        remove()
+        expect(close).toHaveBeenCalledTimes(1)
+        close.mockRestore()
+        await writer.close()
+      }
+    } finally { await dispose() }
+  })
+
+  it('does not acknowledge an equal-length foreign persisted prefix as this live Session', async () => {
+    const { ctx, root, dispose } = await harness()
+    try {
+      const session = ctx.sessions.create(SessionId('foreign-prefix'))
+      session.append('turn/start', { turn: 1 })
+      const writer = await ctx.sessionPersistence.create(session.header)
+      try {
+        await writer.append([{ ...session.snapshotEvents()[0]!, time: session.snapshotEvents()[0]!.time + 1 }])
+        const path = generationLogPath(root, session.header.cwd, session.id, session.header.version, compression)
+        const before = await readFile(path)
+        await expect(ctx.sessions.flush(session)).rejects.toThrow(/prefix differs/)
+        expect(await readFile(path)).toEqual(before)
+      } finally { await writer.close() }
+    } finally { await dispose() }
+  })
+
+  it('explicit flush makes a recovered tail durable without requiring a new semantic event', async () => {
+    const { ctx, root, dispose } = await harness()
+    try {
+      const session = ctx.sessions.create(SessionId('recovered-flush'))
+      const initial = await ctx.sessionPersistence.create(session.header)
+      session.append('turn/start', { turn: 1 })
+      session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+      await ctx.sessions.flush(session)
+      await initial.close()
+      const path = generationLogPath(root, session.header.cwd, session.id, session.header.version, compression)
+      const committed = await readFile(path)
+      // Incomplete final record/frame: the durable complete prefix remains valid.
+      const torn = compression === 'none' ? Buffer.from('{"type":"turn/start"') : Buffer.from([0x28, 0xb5, 0x2f, 0xfd])
+      await appendFile(path, torn)
+      const revision = (await ctx.sessionPersistence.stat(session.id))!.revision
+      const refused = await ctx.sessionPersistence.open(session.id, 'write', { expectedCurrentRevision: revision })
+      // The shared barrier must not perform physical repair on an outstanding
+      // detached admission claim. Only its owner can activate the mutation.
+      await expect(ctx.sessionPersistence.flush()).rejects.toThrow(/flush failed/)
+      await expect(ctx.sessions.flush(session)).rejects.toThrow(/not admitted/)
+      await refused.close()
+      expect(await readFile(path)).toEqual(Buffer.concat([committed, torn]))
+      const writer = await ctx.sessionPersistence.open(session.id, 'write')
+      try {
+        await writer.flush()
+        expect(await readFile(path)).toEqual(committed)
+        await writer.flush()
+        expect(await readFile(path)).toEqual(committed)
+      } finally { await writer.close() }
     } finally { await dispose() }
   })
 

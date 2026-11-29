@@ -823,6 +823,9 @@ export class AgentLoop extends Service implements AgentFactory {
           }
           stored = { handle, storedCount: persisted.length + closers.length }
           await this.appendUnstoredSuffix(stored, preparation.session)
+          // Explicitly settle the admitted physical recovery even when the
+          // restored Session already ends at its seed marker.
+          await handle.flush()
         } finally {
           await unfollowOwner()
         }
