@@ -1834,7 +1834,7 @@ describe('JsonlSessionPersistence: durability and crash semantics', () => {
 
     const path = rawLogPath(root, undefined, m.id)
     const probe = await (await import('node:fs/promises')).open(path, 'r')
-    const proto = Object.getPrototypeOf(probe) as { sync: () => Promise<void> }
+    const proto = Object.getPrototypeOf(probe) as { sync: () => Promise<void>; truncate: (size: number) => Promise<void> }
     await probe.close()
     const realSync = proto.sync
     let failed = false
@@ -1842,11 +1842,7 @@ describe('JsonlSessionPersistence: durability and crash semantics', () => {
       if (!failed) { failed = true; throw new Error('simulated append fsync failure') }
       return realSync.call(this)
     })
-    const backend = ctx.sessionPersistence as unknown as {
-      rollbackAppend: (path: string, size: number) => Promise<void>
-    }
-    const realRollback = backend.rollbackAppend.bind(backend)
-    backend.rollbackAppend = () => Promise.reject(new Error('simulated rollback failure'))
+    const rollbackSpy = vi.spyOn(proto, 'truncate').mockRejectedValue(new Error('simulated rollback failure'))
 
     try {
       await appendBatch(ctx.sessionPersistence, m.id, [
@@ -1854,14 +1850,14 @@ describe('JsonlSessionPersistence: durability and crash semantics', () => {
       ])
       throw new Error('expected append to reject')
     } catch (error) {
-      expect(error).toBeInstanceOf(AggregateError)
-      const aggregate = error as AggregateError
-      expect(aggregate.message).toContain(`failed to roll back append to "${path}"`)
+      expect(error).toMatchObject({ name: 'SessionOwnershipLostError', cause: expect.any(AggregateError) })
+      const aggregate = (error as Error).cause as AggregateError
+      expect(aggregate.message).toContain('append rollback failed')
       expect(aggregate.errors).toHaveLength(2)
       expect(aggregate.errors[0]).toMatchObject({ message: 'simulated append fsync failure' })
       expect(aggregate.errors[1]).toMatchObject({ message: 'simulated rollback failure' })
     } finally {
-      backend.rollbackAppend = realRollback
+      rollbackSpy.mockRestore()
       syncSpy.mockRestore()
     }
   })

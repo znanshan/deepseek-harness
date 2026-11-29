@@ -18,6 +18,7 @@ import {
   materializeAppendBatch,
   SessionAlreadyOwnedError,
   SessionHandleClosedError,
+  SessionOwnershipLostError,
   SessionPersistenceNotFoundError,
   SessionPersistenceRevision,
   SessionReadOnlyError,
@@ -47,6 +48,8 @@ export interface JsonlHandleStorage {
   ): Promise<void>
   /** Materialize the header-only artifact for an explicitly flushed empty session. */
   persistHeader(header: SessionHeader, inheritedEventCount: SessionLogOffset): Promise<void>
+  /** Verify that the writer still owns the canonical physical generation. */
+  confirmWriteBarrier(header: SessionHeader): Promise<void>
   /** Truncate a torn physical tail before the first new append lands. */
   truncateTornTail(header: SessionHeader, truncateTo: number): Promise<void>
   /** Resolve the current-generation artifact path, or `undefined` when absent. */
@@ -87,6 +90,7 @@ export class JsonlSessionHandle implements SessionHandle {
   private chain: Promise<unknown> = Promise.resolve()
   private closing: Promise<void> | undefined
   private observedLength = 0
+  private ownershipFailure: SessionOwnershipLostError | undefined
   /** Routed live events awaiting their batching deadline (persistence-owned copies). */
   private buffered: SessionEvent[] = []
   private batchTimer: ReturnType<typeof setTimeout> | undefined
@@ -129,6 +133,7 @@ export class JsonlSessionHandle implements SessionHandle {
     // Closed-handle refusal precedes argument validation: a closed handle
     // rejects SessionHandleClosedError regardless of the arguments.
     this.assertOpen('read')
+    if (this.ownershipFailure !== undefined) throw this.ownershipFailure
     if (!Number.isSafeInteger(offset) || offset < 0) {
       throw new TypeError(`read offset must be a non-negative safe integer, got ${String(offset)}`)
     }
@@ -214,7 +219,10 @@ export class JsonlSessionHandle implements SessionHandle {
     return this.run('flush', async () => {
       options?.signal?.throwIfAborted()
       if (this.access !== 'write') throw new SessionReadOnlyError(this.id, 'flush')
-      if (this.state.materialized) return // appends are durable on resolution
+      if (this.state.materialized) {
+        await this.storage.confirmWriteBarrier(this.header)
+        return
+      }
       await this.ensureLease()
       await this.storage.persistHeader(this.header, this.state.inheritedEventCount)
       this.state.materialized = true
@@ -380,7 +388,15 @@ export class JsonlSessionHandle implements SessionHandle {
 
   /** Serialize one operation onto the chain without the closed-handle refusal (drain-from-close). */
   private enqueueChain(op: () => Promise<void>): Promise<void> {
-    const next = this.chain.then(op)
+    const next = this.chain.then(async () => {
+      if (this.ownershipFailure !== undefined) throw this.ownershipFailure
+      try {
+        await op()
+      } catch (error: unknown) {
+        if (error instanceof SessionOwnershipLostError) this.ownershipFailure = error
+        throw error
+      }
+    })
     this.chain = next.catch(() => {})
     return next
   }

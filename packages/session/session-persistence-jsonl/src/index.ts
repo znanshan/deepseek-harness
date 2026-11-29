@@ -13,8 +13,8 @@ import {
   SessionFormatUnsupportedMigrationError,
   sessionFormatCatalog,
 } from '@deepseek-ai/dsh-session-format-catalog'
-import { readdirSync, type Dirent } from 'node:fs'
-import { open, mkdir, readdir, realpath, link, rm, stat, truncate } from 'node:fs/promises'
+import { constants as fsConstants, readdirSync, type Dirent } from 'node:fs'
+import { open, mkdir, readdir, realpath, link, rm, stat } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { scheduler } from 'node:timers/promises'
@@ -23,7 +23,7 @@ import pLimit, { type LimitFunction } from 'p-limit'
 import {
   SessionPersistence, SessionPersistenceRevision, SessionFormatUnsupportedError,
   SessionPersistenceCorruptionError,
-  SessionAlreadyExistsError, SessionPersistenceNotFoundError,
+  SessionAlreadyExistsError, SessionPersistenceNotFoundError, SessionOwnershipLostError,
   assertStoredId, materializeCreateHeader, sessionFormatVersionRefusal, validateStoredEvents,
   type SessionAccess, type SessionHandle,
   type SessionHandleReadResult,
@@ -312,6 +312,7 @@ class JsonlSessionPersistence extends SessionPersistence {
   private readonly coldLogMemo = new Map<SessionId, StoredLog>()
   /** One joinable decode/migration operation per selected historical Session file revision. */
   private readonly migrationPreparations = new Map<SessionId, MigrationPreparation>()
+  private readonly writerFiles = new Map<SessionId, JsonlPhysicalIdentity>()
 
   constructor(ctx: Context, public config: Config, private readonly tracker: JsonlBackendTracker) {
     super(ctx)
@@ -448,6 +449,10 @@ class JsonlSessionPersistence extends SessionPersistence {
         stored = prepared
       }
       options?.signal?.throwIfAborted()
+      const path = logPath(this.root, stored.meta.cwd, id, this.compression)
+      const physical = await this.canonicalPhysicalFile(id, path)
+      if (fileRevision(physical) !== stored.revision) throw new SessionOwnershipLostError(id)
+      this.writerFiles.set(id, physical)
       return this.tracker.adopt(new JsonlSessionHandle(this, id, stored.meta, 'write', {
         cursor: stored.events.length,
         materialized: true,
@@ -470,6 +475,7 @@ class JsonlSessionPersistence extends SessionPersistence {
         releaseFailure = raw instanceof Error ? raw : new Error(String(raw))
       }
       this.tracker.releaseClaim(id)
+      this.writerFiles.delete(id)
       if (releaseFailure !== undefined) {
         throw new AggregateError([failure, releaseFailure], `session "${id}": write open failed and its lock release failed`)
       }
@@ -949,6 +955,10 @@ class JsonlSessionPersistence extends SessionPersistence {
     this.tracker.materialized(header.id)
   }
 
+  async confirmWriteBarrier(header: SessionHeader): Promise<void> {
+    await this.assertWriterFile(header.id, logPath(this.root, header.cwd, header.id, this.compression))
+  }
+
   /**
    * Truncate a torn physical tail durably before this session's first new append.
    * @param header - the session's stored header.
@@ -975,6 +985,7 @@ class JsonlSessionPersistence extends SessionPersistence {
    * @param materialized - whether the session reached durable storage.
    */
   releaseHandle(handle: JsonlSessionHandle, materialized: boolean): void {
+    if (handle.access === 'write') this.writerFiles.delete(handle.id)
     this.tracker.release(handle, materialized)
   }
 
@@ -1286,11 +1297,10 @@ class JsonlSessionPersistence extends SessionPersistence {
     await this.rejectOppositeArtifact(meta.cwd, meta.id)
     const content = await this.encodeMaterialization(meta, inheritedEventCount, events)
     /* v8 ignore next -- native Windows coverage exercises this platform dispatch; Linux covers the POSIX peer */
-    if (process.platform === 'win32') {
-      await this.materializeWin32(project, dir, finalPath, meta.id, content)
-    } else {
-      await this.materializePosix(project, dir, finalPath, meta.id, content)
-    }
+    const staged = process.platform === 'win32'
+      ? await this.materializeWin32(project, dir, finalPath, meta.id, content)
+      : await this.materializePosix(project, dir, finalPath, meta.id, content)
+    await this.confirmPublishedFile(meta.id, finalPath, staged)
   }
 
   /* v8 ignore start -- Windows uses the Win32 durable-publish path; POSIX coverage exercises this peer. */
@@ -1300,7 +1310,7 @@ class JsonlSessionPersistence extends SessionPersistence {
     finalPath: string,
     id: SessionId,
     content: Buffer | string,
-  ): Promise<void> {
+  ): Promise<JsonlPhysicalIdentity> {
     await mkdir(this.root, { recursive: true, mode: 0o700 })
     await this.syncDirPosix(dirname(this.root))
     await mkdir(project, { recursive: true, mode: 0o700 })
@@ -1313,7 +1323,10 @@ class JsonlSessionPersistence extends SessionPersistence {
     // final path already exists, so two processes materializing the same id
     // concurrently cannot clobber each other. rename() would silently overwrite.
     let linked = false
+    let staged: JsonlPhysicalIdentity
     try {
+      await this.rejectExistingLog(finalPath, id)
+      staged = await stat(tmp, { bigint: true })
       await link(tmp, finalPath)
       linked = true
     } finally {
@@ -1334,6 +1347,7 @@ class JsonlSessionPersistence extends SessionPersistence {
     } catch {
       /* v8 ignore next -- redundant temp link; publish already durable, rm failure is an unreachable IO edge */
     }
+    return staged
   }
   /* v8 ignore stop */
 
@@ -1344,14 +1358,17 @@ class JsonlSessionPersistence extends SessionPersistence {
     finalPath: string,
     id: SessionId,
     content: Buffer | string,
-  ): Promise<void> {
+  ): Promise<JsonlPhysicalIdentity> {
     await ensureDurableDirectoryWin32(this.root)
     await ensureDurableDirectoryWin32(project)
     await ensureDurableDirectoryWin32(dir)
     await this.rejectExistingLog(finalPath, id)
     const tmp = await this.writeSyncedTempFile(finalPath, content)
     try {
+      await this.rejectExistingLog(finalPath, id)
+      const staged = await stat(tmp, { bigint: true })
       await publishNewFileWin32(tmp, finalPath)
+      return staged
     } catch (error) {
       await rm(tmp, { force: true })
       throw error
@@ -1424,54 +1441,113 @@ class JsonlSessionPersistence extends SessionPersistence {
    * batch; leaving partial bytes would create duplicate sequence numbers.
    */
   private async appendLines(meta: SessionHeader, events: readonly SessionEvent[]): Promise<void> {
-    const content = await this.encodeEventBatch(events)
+    const encoded = await this.encodeEventBatch(events)
+    const content = typeof encoded === 'string' ? Buffer.from(encoded) : encoded
     const path = logPath(this.root, meta.cwd, meta.id, this.compression)
-    const handle = await open(path, 'a')
-    let closed = false
-    const closeAppendHandle = async (): Promise<void> => {
-      if (closed) return
-      closed = true
-      await handle.close()
-    }
-
+    const handle = await this.openWriterFile(meta.id, path)
+    let committed: JsonlPhysicalIdentity
+    let failure: unknown
     try {
-      const { size: before } = await handle.stat()
+      const before = await handle.stat({ bigint: true })
+      await this.assertWriterFile(meta.id, path, before)
+      const offset = Number(before.size)
+      if (!Number.isSafeInteger(offset + content.length)) throw new Error('session log exceeds safe file offsets')
+      let size = before.size + BigInt(content.length)
       try {
-        await handle.writeFile(content)
-        await handle.sync()
-      } catch (error) {
-        try {
-          await closeAppendHandle()
-          await this.rollbackAppend(path, before)
-        } catch (rollbackError) {
-          throw new AggregateError([error, rollbackError], `failed to roll back append to "${path}"`)
+        for (let written = 0; written < content.length;) {
+          const result = await handle.write(content, written, content.length - written, offset + written)
+          if (result.bytesWritten === 0) throw new Error('append made no progress')
+          written += result.bytesWritten
         }
-        throw error
+        await handle.sync()
+      } catch (error: unknown) {
+        // Roll back only the descriptor we wrote, never a newly resolved pathname.
+        try {
+          await handle.truncate(offset)
+          await handle.sync()
+        } catch (rollbackError: unknown) {
+          throw this.ownershipLost(meta.id, new AggregateError([error, rollbackError], 'append rollback failed'))
+        }
+        failure = error
+        size = before.size
       }
+      committed = await handle.stat({ bigint: true })
+      if (committed.size !== size) throw this.ownershipLost(meta.id, new Error('unexpected committed size'))
+    } catch (error: unknown) {
+      // A write whose completion cannot be confirmed is not safe to replay.
+      throw this.ownershipLost(meta.id, error)
     } finally {
-      await closeAppendHandle()
+      try { await handle.close() } catch (error: unknown) { throw this.ownershipLost(meta.id, error) }
     }
-  }
-
-  private async rollbackAppend(path: string, size: number): Promise<void> {
-    const handle = await open(path, 'r+')
-    try {
-      await handle.truncate(size)
-      await handle.sync()
-    } finally {
-      await handle.close()
-    }
+    await this.confirmPublishedFile(meta.id, path, committed)
+    if (failure !== undefined) throw failure
   }
 
   /** Truncate the log file to `offset` bytes and fsync (discard the crash tail). */
   private async repair(meta: SessionHeader, offset: number): Promise<void> {
     const path = logPath(this.root, meta.cwd, meta.id, this.compression)
-    await truncate(path, offset)
-    const handle = await open(path, 'r+')
+    const handle = await this.openWriterFile(meta.id, path)
+    let committed: JsonlPhysicalIdentity
     try {
+      await this.assertWriterFile(meta.id, path, await handle.stat({ bigint: true }))
+      await handle.truncate(offset)
       await handle.sync()
+      committed = await handle.stat({ bigint: true })
+      if (committed.size !== BigInt(offset)) throw new Error('unexpected repaired size')
+    } catch (error: unknown) {
+      throw this.ownershipLost(meta.id, error)
     } finally {
-      await handle.close()
+      try { await handle.close() } catch (error: unknown) { throw this.ownershipLost(meta.id, error) }
+    }
+    await this.confirmPublishedFile(meta.id, path, committed)
+  }
+
+  private async canonicalPhysicalFile(id: SessionId, path: string): Promise<JsonlPhysicalIdentity> {
+    const selected = await this.resolveGenerationInDirectory(dirname(path))
+    if (selected?.sourcePath !== path) throw new Error(`session "${id}": physical generation changed`)
+    return stat(path, { bigint: true })
+  }
+
+  private ownershipLost(id: SessionId, cause: unknown): SessionOwnershipLostError {
+    this.writerFiles.delete(id)
+    if (cause instanceof SessionOwnershipLostError) return cause
+    return Object.assign(new SessionOwnershipLostError(id), { cause })
+  }
+
+  private async assertWriterFile(id: SessionId, path: string, opened?: JsonlPhysicalIdentity): Promise<void> {
+    try {
+      const expected = this.writerFiles.get(id)
+      const current = await this.canonicalPhysicalFile(id, path)
+      if (expected === undefined || fileRevision(current) !== fileRevision(expected)
+        || opened !== undefined && fileRevision(opened) !== fileRevision(expected)) {
+        throw new Error('physical writer revision changed')
+      }
+    } catch (error: unknown) {
+      throw this.ownershipLost(id, error)
+    }
+  }
+
+  private async openWriterFile(id: SessionId, path: string): Promise<Awaited<ReturnType<typeof open>>> {
+    await this.assertWriterFile(id, path)
+    try {
+      // No O_CREAT or O_APPEND: a vanished generation cannot be recreated;
+      // explicit offsets permit same-descriptor rollback on Windows.
+      return await open(path, fsConstants.O_WRONLY)
+    } catch (error: unknown) {
+      throw this.ownershipLost(id, error)
+    }
+  }
+
+  private async confirmPublishedFile(id: SessionId, path: string, committed: JsonlPhysicalIdentity): Promise<void> {
+    try {
+      const current = await this.canonicalPhysicalFile(id, path)
+      // Namespace publication and Windows descriptor close may change timestamps.
+      if (current.dev !== committed.dev || current.ino !== committed.ino || current.size !== committed.size) {
+        throw new Error('published physical generation changed')
+      }
+      this.writerFiles.set(id, current)
+    } catch (error: unknown) {
+      throw this.ownershipLost(id, error)
     }
   }
 
