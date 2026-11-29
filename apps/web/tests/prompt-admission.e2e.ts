@@ -72,4 +72,66 @@ describe('web e2e: prompt admission', () => {
     expect(userMessages()).toBe(1)
     expect(tripwire.pageErrors).toEqual([])
   })
+
+  it.skipIf(MODE === 'record')('retains an unrecorded claimed input when a later distinct input completes', async () => {
+    const rejected = 'Claimed input rejected before the model step'
+    const accepted = 'Reply with a one-sentence description of event sourcing, then stop.'
+    const events: SessionEvent[] = []
+    scaffold = await launchWebScaffold({ replayFixture: FIXTURE, compareReplaySession: false })
+    const host = scaffold
+    host.ctx.on('session/event', (_session, event: SessionEvent) => { events.push(event) })
+    host.ctx.on('agent/pre-step', async ({ messages }, next) => {
+      if (messages.some(message => message.source.kind === 'user'
+        && message.content.some(block => block.type === 'text' && block.text === rejected))) {
+        return { kind: 'reject' as const }
+      }
+      return next()
+    })
+    // Windows qualification uses the installed Edge channel in an isolated
+    // Playwright context; Linux CI keeps its provisioned Chromium.
+    browser = await chromium.launch(process.platform === 'win32' ? { channel: 'msedge' } : {})
+    const page = await newEnglishPage(browser)
+    const tripwire = watchConsole(page)
+    onTestFailed(() => saveFailureShot(page, 'web-e2e-unpresented-input'))
+    const response = await page.goto(host.authenticatedUrl, { waitUntil: 'load' })
+    expect(response?.status()).toBe(200)
+    await page.waitForSelector('[class*="frame"]', { timeout: 30_000 }).catch((error: unknown) => {
+      throw new Error(`Web frame unavailable; uncaught page errors: ${tripwire.pageErrors.length}; boot/connection warnings: ${tripwire.warnings.length}`, { cause: error })
+    })
+    await connectFreshWorkspace(page, host.workspaceCwd)
+    const input = page.locator('[data-composer-input]').first()
+    const disclosure = page.locator('[data-unpresented-inputs]')
+
+    const first = host.whenTurnSettled()
+    await input.fill(rejected)
+    await input.press('Enter')
+    const id = await first
+    await disclosure.getByText(rejected, { exact: true }).waitFor()
+    await expect.poll(() => input.textContent()).toBe('')
+    expect(await page.locator('[data-chat-flow-kind="user"]', { hasText: rejected }).count()).toBe(0)
+    expect(await disclosure.getByRole('button').count()).toBe(0)
+
+    const second = host.whenTurnSettled()
+    await input.fill(accepted)
+    await input.press('Enter')
+    expect(await second).toBe(id)
+    await page.locator('[data-chat-flow-kind="user"]', { hasText: accepted }).waitFor()
+    expect(await disclosure.getByText(rejected, { exact: true }).count()).toBe(1)
+    const inserted = events.flatMap(event => event.type === 'agent/inbox/spliced'
+      ? event.data.inserted.filter(message => message.source.kind === 'user') : [])
+    expect(inserted).toHaveLength(2)
+    expect(inserted[0]!.id).not.toBe(inserted[1]!.id)
+    expect(events.flatMap(event => event.type === 'user/message' && event.data.source.kind === 'user'
+      ? [event.data.id] : [])).toEqual([inserted[1]!.id])
+    expect(events.flatMap(event => event.type === 'turn/end' ? [event.data.reason.kind] : []))
+      .toEqual(['blocked', 'completed'])
+    expect(events.filter(event => event.type === 'step/start')).toHaveLength(1)
+
+    await page.reload({ waitUntil: 'load' })
+    await disclosure.getByText(rejected, { exact: true }).waitFor()
+    await page.locator('[data-chat-flow-kind="user"]', { hasText: accepted }).waitFor()
+    expect(await disclosure.count()).toBe(1)
+    expect(await page.locator('[data-chat-flow-kind="user"]', { hasText: rejected }).count()).toBe(0)
+    expect(tripwire.pageErrors).toEqual([])
+  })
 })

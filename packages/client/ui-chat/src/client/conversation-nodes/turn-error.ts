@@ -1,20 +1,30 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type {
-  ConversationMatch, ConversationNodeContext, ConversationNodeDefinition, TurnErrorNode,
+  ConversationContextReader, ConversationMatch, ConversationNodeContext, ConversationNodeDefinition, TurnErrorNode,
 } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { TurnEndReason } from '@deepseek-ai/dsh-session/types'
 import { chatNode } from './common.ts'
 import { displayFailure } from './event-projection.ts'
+import type { InboxState, UnpresentedInput } from './inbox.ts'
+
+/** Chat-local disclosure of claims without observed transcript rows. */
+export interface TurnErrorChatData extends TurnErrorNode {
+  /** The row reports missing transcript input, not a recorded failure. */
+  readonly disclosureOnly?: true
+  readonly unpresentedInputs?: readonly UnpresentedInput[]
+}
 
 declare module '../contract/chat-nodes.ts' {
   interface ChatNodeDataMap {
     /** Terminal turn failure recorded on the turn's end reason. */
-    'turn-error': TurnErrorNode
+    'turn-error': TurnErrorChatData
   }
 }
 
 interface TurnErrorState {
   readonly turn: number
+  readonly disclosureOnly?: true
+  readonly unpresentedInputs?: readonly UnpresentedInput[]
   readonly failure?: {
     readonly seq: number
     readonly time: number
@@ -63,12 +73,15 @@ function failureFrom(match: ConversationMatch): TurnErrorState['failure'] | unde
   }
 }
 
-function fallbackState(context: ConversationNodeContext<TurnErrorState>): TurnErrorState | undefined {
-  const end = context.matches.find(match => failureFrom(match) !== undefined)
-  if (end?.event.type !== 'turn/end') return undefined
-  const failure = failureFrom(end)
-  if (failure === undefined) return undefined
-  return { turn: end.event.data.turn, failure }
+function unpresentedInputs(match: ConversationMatch, reader: ConversationContextReader): readonly UnpresentedInput[] {
+  const location = match.location
+  if (location.kind !== 'turn' && location.kind !== 'step') return []
+  const start = location.turn.start?.seq
+  if (start === undefined) return []
+  return ['inbox-next-step', 'inbox-next-turn'].flatMap(kind =>
+    (reader.previous<InboxState>(kind)?.state.unpresented ?? [])
+      .filter(input => input.claimSeq > start && input.claimSeq < match.event.seq),
+  ).sort((a, b) => a.claimSeq - b.claimSeq)
 }
 
 /**
@@ -80,25 +93,33 @@ export const turnErrorDefinition: ConversationNodeDefinition<TurnErrorState> = {
   kind: 'turn-error',
   target: 'chat',
   match: (event) => {
-    if (event.type === 'turn/start') return { id: String(event.data.turn), role: 'start' }
-    if (event.type === 'turn/end' && endFailure(event.data.reason) !== undefined) {
-      return { id: String(event.data.turn), role: 'update' }
+    if (event.type === 'turn/end' && (endFailure(event.data.reason) !== undefined
+      || event.data.reason.kind === 'aborted' || event.data.reason.kind === 'blocked'
+      || event.data.reason.kind === 'completed' || event.data.reason.kind === 'max-tokens')) {
+      return { id: String(event.data.turn), role: 'start' }
     }
     return null
   },
-  start: (_context, match) => {
-    if (match.event.type !== 'turn/start') throw new Error('turn-error start requires turn/start')
-    return { turn: match.event.data.turn }
+  start: (_context, match, reader) => {
+    if (match.event.type !== 'turn/end') throw new Error('turn-error start requires turn/end')
+    const inputs = unpresentedInputs(match, reader)
+    const recordedFailure = failureFrom(match)
+    const failure = recordedFailure ?? (inputs.length > 0
+      ? { seq: match.event.seq, time: match.event.time, message: '' }
+      : undefined)
+    return {
+      turn: match.event.data.turn,
+      ...(failure === undefined ? {} : { failure }),
+      ...(recordedFailure === undefined && failure !== undefined ? { disclosureOnly: true as const } : {}),
+      ...(inputs.length === 0 ? {} : { unpresentedInputs: inputs }),
+    }
   },
-  update: (context, match) => {
-    const failure = failureFrom(match)
-    return failure === undefined ? context.state : { ...context.state, failure }
-  },
+  update: context => context.state,
   buildViewNode: (context) => {
-    const state = context.state ?? fallbackState(context)
+    const state = context.state
     if (state?.failure === undefined) return null
     const failure = state.failure
-    const node: TurnErrorNode = {
+    const node: TurnErrorChatData = {
       kind: 'turn-error',
       seq: failure.seq,
       time: failure.time,
@@ -106,6 +127,8 @@ export const turnErrorDefinition: ConversationNodeDefinition<TurnErrorState> = {
       step: lastStep(context),
       message: failure.message,
       ...failure.code === undefined ? {} : { code: failure.code },
+      ...state.disclosureOnly === undefined ? {} : { disclosureOnly: state.disclosureOnly },
+      ...state.unpresentedInputs === undefined ? {} : { unpresentedInputs: state.unpresentedInputs },
     }
     return chatNode(context, 'turn-error', node.seq, node, { groupTree: 'turn' })
   },

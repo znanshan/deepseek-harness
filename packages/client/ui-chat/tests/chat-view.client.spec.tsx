@@ -2687,6 +2687,35 @@ describe('ChatView', () => {
     expect(view.queryByRole('button', { name: '去充值' })).toBeNull()
   })
 
+  it('renders claimed unrecorded inputs as a disclosure, not a completed transcript or resend action', () => {
+    const notice = {
+      ...turnError(3),
+      disclosureOnly: true as const,
+      unpresentedInputs: [
+        { messageId: 'first', claimSeq: 1, content: [{ type: 'text' as const, text: 'effective edited input' }] },
+        { messageId: 'second', claimSeq: 2, content: [{ type: 'text' as const, text: 'later claimed input' }] },
+      ],
+    }
+    const h = makeHarness({ nodes: [user(1, 'already recorded'), notice] })
+    const view = render(<h.ChatView {...h.props} />)
+    const disclosure = view.container.querySelector('[data-unpresented-inputs]') as HTMLElement
+    expect(within(disclosure).getByText('effective edited input')).toBeTruthy()
+    expect(within(disclosure).getByText('later claimed input')).toBeTruthy()
+    expect(view.getAllByText('以下输入已领取，但未写入对话记录')).toHaveLength(1)
+    expect(view.queryByText('任务已停止')).toBeNull()
+    expect(view.queryByText('本轮运行失败')).toBeNull()
+    expect(view.queryByText('UNPRESENTED_INPUT')).toBeNull()
+    expect(within(disclosure).queryAllByRole('button')).toHaveLength(0)
+  })
+
+  it('preserves a real failure even when its code matches the former disclosure marker', () => {
+    const h = makeHarness({ nodes: [user(1, 'try'), turnError(3, 'UNPRESENTED_INPUT')] })
+    const view = render(<h.ChatView {...h.props} />)
+    expect(view.getByText('本轮运行失败')).toBeTruthy()
+    expect(view.getByText('plugin exploded')).toBeTruthy()
+    expect(view.getByText('UNPRESENTED_INPUT')).toBeTruthy()
+  })
+
   it('renders the max-tokens notice with localized guidance, distinct from turn errors', () => {
     const h = makeHarness({ nodes: [user(1, 'try'), assistant(2, 'truncated'), turnMaxTokens(3)] })
     const view = render(<h.ChatView {...h.props} />)
