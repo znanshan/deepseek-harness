@@ -114,7 +114,7 @@ Session Header 持有末尾的更多按钮，在 utility 贡献之后渲染共�
 
 View 选择规则固定：有效且已注册的持久化选择优先，其次是已注册的 `chat`，否则不渲染 View；绝不选择第一个已注册 View。Shell phase 只组合 Session lifecycle 与 active-target set，不读取任何 target-specific 快照。
 
-逐 Session 草稿与 View 偏好独立持久化写入：过期 View 实例不能覆盖较新的草稿。旧合并记录在 View 首次独立写入前仍可读，新 View 记录损坏时不回退。此机制尚不协调多个草稿写者，也不确认原提交的本地结算。
+逐 Session 草稿与 View 偏好独立持久化写入：过期 View 实例不能覆盖较新的草稿。旧合并记录在 View 首次独立写入前仍可读，新 View 记录损坏时不回退。浏览器草稿 owner 通过 Web Locks 串行化同源协作写者，并将提交绑定到确切的已保存代际。确认回执只能清除该代际，或保留合法后继，即使后继文字相同。本地清除失败保留原意图。此机制不保证跨设备存储，也不替代 Host 持久接纳。
 
 Session 首次绑定或缓存的 Session 成为 current 时，shell 会在渲染前读取持久化 View 偏好，激活已注册的偏好 View 或 Chat fallback，并在后续 tab 或 focus 选择写入 store 前先激活对应 target。blank Session 仍不渲染 `conversation.view` slot；未选中的 target 不会激活。
 
