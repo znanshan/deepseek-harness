@@ -140,7 +140,7 @@ No direct effect; model requests remain owned by the Agent and LLM packages.
 - The raw browser upload is one streaming HTTP request without resumable offsets; a retry sends the file again from byte zero.
 - Fork title increments compare candidates with the Client list before the Host normalizes them: concurrent forks of one source, or a title the Host truncates at its byte limit, can still produce duplicate titles.
 - File-reference completion uses the shared Agent lookup and can resume a cold Session; the `skills/list` catalog is the non-activating alternative for skill metadata.
-- Accepted/running display memory lives only in Client memory and is lost on page reload.
+- Accepted/running display memory is Client memory only. Ordinary browser prompts reserve one versioned original intent per Session in a strict same-origin IndexedDB transaction before dispatch and request a durable Host receipt. The record binds the original request key, v1 ordered wire proof and reported time zone, not the prompt body or attachment bytes. Only a matching durable receipt and confirmed local settlement release that record; an unresolved original, unknown storage, changed or missing receipt prevents a new send. Legacy keys remain blocking. This is not Host proof or a replay queue; no automatic resend or cold reconciliation UI is provided yet. Cross-profile/origin/device and cleared storage are outside this local guarantee. Composer generation settlement remains separate.
 - That memory is not shared between tabs: one tab can show a converted row while another still shows `New Session` for the same Session.
 
 

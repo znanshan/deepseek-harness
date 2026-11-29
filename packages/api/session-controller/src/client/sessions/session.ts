@@ -16,6 +16,8 @@ import type {
   SessionAddress,
   SessionAssistantStreamBaseline,
   SessionProjectionBaseline,
+  SessionPromptRequest,
+  SessionPromptValue,
   SessionRequestId,
 } from '../../types.ts'
 import type {
@@ -36,6 +38,7 @@ import type { SessionRemotes } from './remotes.ts'
 import { ProjectionValueStore } from './projection-store.ts'
 import type { ProjectionsBaseline } from './projection-store.ts'
 import { resolvedClientTimeZone } from '../time-zone.ts'
+import { claimPromptIntent, createPromptIntent, releasePromptIntent, type PromptIntent } from './prompt-intent.ts'
 import {
   ClientAssistantStream,
   type ClientAssistantStreamResult,
@@ -135,6 +138,8 @@ export class Session implements SessionFace {
   /** New Session display state; unknown bare sessions begin conservatively blank. */
   private blankBit = true
   private removed = false
+  private disposed = false
+  private unresolvedPrompt: SessionRequestId | undefined
   private promptError: PromptError | null = null
   private lastAgentError: string | null = null
   /** Local submission echoes, insertion-ordered, including those the Host has not accepted yet. */
@@ -157,7 +162,7 @@ export class Session implements SessionFace {
     /** Whether the Host accepted the prompt; the echo is published only from then on. */
     accepted: boolean
     acknowledged: boolean
-    readonly onAccept?: (() => void) | undefined
+    readonly onAccept?: BeginSubmissionInput['onAccept']
     readonly onRetire?: ((retirement: PendingSubmissionRetirement) => void) | undefined
     retiring: boolean
   }>()
@@ -274,18 +279,47 @@ export class Session implements SessionFace {
     signal?: AbortSignal,
     requestId?: SessionRequestId,
   ): Promise<RemoteResult<{ accepted: true }>> {
+    const block = (message: string): RemoteResult<{ accepted: true }> => {
+      const error = new RemoteError('session/request-unknown', message, {})
+      if (requestId !== undefined) this.retireFailedSubmission(requestId)
+      this.promptError = { op: 'send', error }
+      this.notifier.markDirty()
+      return { ok: false, error }
+    }
+    if (this.unresolvedPrompt !== undefined) return block('Previous prompt is unresolved; reconcile the original before sending again')
+    const wireRequestId = requestId ?? randomUUID() as SessionRequestId
     // Retain the submitter's ACK callback independently of visual retirement.
     const settlement = requestId === undefined ? undefined : this.submissionSettlements.get(requestId)
+    const address = this.address
+    let intent: PromptIntent | undefined
+    let wireRequest: SessionPromptRequest | undefined
+    if (address === undefined && typeof window !== 'undefined') {
+      try {
+        // One immutable wire cut for hashing, reservation and dispatch.
+        wireRequest = {
+          sessionId: this.sessionId, requestId: wireRequestId, mode,
+          content: content.map(part => ({ ...part })), clientTimeZone: resolvedClientTimeZone(), durability: 'required',
+        }
+        intent = await createPromptIntent(wireRequest)
+        const previous = await claimPromptIntent(this.sessionId, intent)
+        if (previous !== undefined) return block('Previous prompt is unresolved; reconcile the original before sending again')
+      } catch { return block('Cannot confirm pending prompt storage; no prompt was sent') }
+      if (this.disposed || this.removed || this.address !== undefined || signal?.aborted) {
+        try { await releasePromptIntent(this.sessionId, intent) }
+        catch { this.unresolvedPrompt ??= wireRequestId }
+        return block('Session changed or send was cancelled before dispatch; no prompt was sent')
+      }
+    }
     this.promptError = null
     this.lastAgentError = null
     // Before the first await, so a turn observed ahead of the receipt clears it.
     const firstPrompt = this.blankBit && !this.firstPromptPendingTurn
     if (firstPrompt) this.firstPromptPendingTurn = true
-    let result: RemoteResult<{ accepted: true }>
-    if (this.address === undefined) {
+    let result: RemoteResult<SessionPromptValue>
+    if (address === undefined) {
       const clientTimeZone = resolvedClientTimeZone()
-      result = await this.remote.session.prompt({
-        requestId: requestId ?? randomUUID() as SessionRequestId,
+      result = await this.remote.session.prompt(wireRequest ?? {
+        requestId: wireRequestId,
         sessionId: this.sessionId,
         mode,
         content,
@@ -305,8 +339,8 @@ export class Session implements SessionFace {
       // wire type is used; this array is not filtered or reordered.
       const routedContent = content as Exclude<PromptContentPart, { readonly type: 'file' }>[]
       const routed = await this.remote.subagents.prompt({
-        requestId: requestId ?? randomUUID() as SessionRequestId,
-        childSessionId: this.address.childSessionId,
+        requestId: wireRequestId,
+        childSessionId: address.childSessionId,
         delivery: mode,
         content: routedContent,
         clientTimeZone: resolvedClientTimeZone(),
@@ -314,6 +348,13 @@ export class Session implements SessionFace {
       result = routed.ok ? { ok: true, value: { accepted: true } } : routed
     }
     if (!result.ok) {
+      const unknown = result.error.code === 'session/request-unknown' || result.error.code === 'gateway/internal'
+        || result.error.code === 'gateway/cancelled'
+      if (unknown) this.unresolvedPrompt ??= wireRequestId
+      if (intent !== undefined && !unknown) {
+        try { await releasePromptIntent(this.sessionId, intent) }
+        catch { this.unresolvedPrompt ??= wireRequestId }
+      }
       // Rejection must leave a first prompt blank and eligible for workspace reuse.
       if (firstPrompt && !settlement?.accepted) this.firstPromptPendingTurn = false
       if (requestId !== undefined) this.retireFailedSubmission(requestId)
@@ -322,9 +363,30 @@ export class Session implements SessionFace {
       return result
     }
     if (!settlement?.accepted && !settlement?.retiring) this.acceptPrompt(requestId)
+    const durable = result.value.durable
+    if (intent !== undefined && (durable === undefined || durable.requestProof !== intent.requestProof
+      || !Number.isSafeInteger(durable.seq) || durable.seq < 0
+      || typeof durable.messageId !== 'string' || durable.messageId.length === 0)) {
+      this.unresolvedPrompt ??= wireRequestId
+      return block('Host acceptance is visible but the original durable receipt is unconfirmed')
+    }
+    let locallySettled = true
     if (settlement !== undefined && !settlement.acknowledged) {
       settlement.acknowledged = true
-      settlement.onAccept?.()
+      try { locallySettled = await settlement.onAccept?.(result.value) !== false }
+      catch { locallySettled = false }
+    }
+    if (intent !== undefined) {
+      if (locallySettled) {
+        try { await releasePromptIntent(this.sessionId, intent) }
+        catch { locallySettled = false }
+      }
+      if (!locallySettled) {
+        this.unresolvedPrompt ??= wireRequestId
+        this.promptError = { op: 'send', error: new RemoteError('session/request-unknown',
+          'Host accepted the original prompt; local settlement is unconfirmed. Reconcile before sending again', {}) }
+        this.notifier.markDirty()
+      }
     }
     return result
   }
@@ -691,6 +753,7 @@ export class Session implements SessionFace {
    * @returns when the Remote iterator has completed teardown.
    */
   async dispose(): Promise<void> {
+    this.disposed = true
     this.stopObservingInbox()
     // Unsettled echoes retire as failed so their owners can restore or
     // release browser resources; admitted echoes keep their observed outcome.
