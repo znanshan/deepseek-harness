@@ -638,6 +638,48 @@ describe('Session Controller access', () => {
       .resolves.toEqual({ attachment: absent, data: 'AQI=' })
   })
 
+  it('requires observed admission before reading and returning an image for a qualified policy', async () => {
+    const { ctx, shared } = await harness()
+    await ctx.plugin(TypertGatewayService)
+    const ref = {
+      attachmentId: AttachmentId(`sha256:${'ab'.repeat(32)}`),
+      mediaType: 'image/png' as const, bytes: 2, width: 1, height: 1,
+    }
+    shared.session.append('user/message', createUserMessage({
+      content: [{ type: 'image', attachment: ref }], source: { kind: 'user' },
+    }), { surfaceOp: 'append' })
+    let eligible = false
+    const observed = vi.fn((_request, effect: unknown) => {
+      const cut = effect as { kind: string; observation: { header: Agent['session']['header']; source: string } }
+      return eligible && cut.kind === 'session-image-read' && cut.observation.header === shared.session.header
+        && cut.observation.source === 'live' ? { kind: 'allow' as const } : { kind: 'deny' as const, reason: 'no-allow' }
+    })
+    ctx.remoteAccess.registerPolicy('test-guest', {
+      bindings: () => [{
+        role: { name: 'test:qualified-image-reader', resource: 'session', actions: ['session/attachment'] },
+        resource: { kind: 'session', id: SHARED },
+      }],
+      qualifyCall: async () => ({ kind: 'allow' }),
+      qualifyObserved: observed,
+    })
+    const readImage = vi.fn(async () => ({ ref, data: Uint8Array.of(1, 2) }))
+    ctx.attachments.readImage = readImage
+    const read = () => guestCall(ctx, 'attachment', { request: { sessionId: SHARED, attachment: ref } })
+    await expect(read()).rejects.toMatchObject({ code: 'remote-access/denied' })
+    expect(readImage).not.toHaveBeenCalled()
+    eligible = true
+    await expect(read()).resolves.toEqual({ attachment: ref, data: 'AQI=' })
+    expect(readImage).toHaveBeenCalledTimes(1)
+    expect(observed).toHaveBeenCalledTimes(3)
+    readImage.mockImplementationOnce(async () => {
+      eligible = false
+      return { ref, data: Uint8Array.of(1, 2) }
+    })
+    await expect(read()).rejects.toMatchObject({ code: 'remote-access/denied' })
+    expect(readImage).toHaveBeenCalledTimes(2)
+    expect(observed).toHaveBeenCalledTimes(5)
+  })
+
   it('does not disclose a new projection frame to an already-open stream after its Session grant is revoked', async () => {
     const { ctx, shared } = await harness()
     await ctx.plugin(TypertGatewayService)
