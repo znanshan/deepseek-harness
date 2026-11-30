@@ -299,6 +299,49 @@ describe('file upload service', () => {
     await fiber.dispose()
   })
 
+  it('releases the object URL when Worker construction fails', async () => {
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:worker')
+    const revoked = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+    function UnavailableWorker(): never {
+      throw new DOMException('Worker unavailable', 'NotSupportedError')
+    }
+    vi.stubGlobal('Worker', UnavailableWorker)
+    const ctx = new Context()
+    const fiber = ctx.plugin(FileUploadRuntime)
+    await fiber
+    try {
+      await expect(ctx.fileUpload.upload('s1' as SessionId, new Blob()))
+        .rejects.toMatchObject({ name: 'NotSupportedError' })
+      expect(revoked).toHaveBeenCalledExactlyOnceWith('blob:worker')
+    } finally { await fiber.dispose() }
+  })
+
+  it('terminates a Worker when transferring an upload body fails', async () => {
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:worker')
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+    const terminate = vi.fn()
+    class UnavailableTransferWorker {
+      onmessage: ((event: MessageEvent) => void) | null = null
+      onerror: ((event: ErrorEvent) => void) | null = null
+      readonly terminate = terminate
+      postMessage(): void { throw new DOMException('Stream cannot be transferred', 'DataCloneError') }
+    }
+    vi.stubGlobal('Worker', UnavailableTransferWorker)
+    vi.stubGlobal('document', { baseURI: 'https://harness.test/mount/' })
+    const ctx = new Context()
+    const fiber = ctx.plugin(FileUploadRuntime)
+    await fiber
+    const controller = new AbortController()
+    const stream = new ReadableStream<Uint8Array>({ start(c) { c.close() } })
+    try {
+      await expect(ctx.fileUpload.upload('s1' as SessionId, stream, undefined, controller.signal))
+        .rejects.toMatchObject({ name: 'DataCloneError' })
+      expect(terminate).toHaveBeenCalledOnce()
+      controller.abort()
+      expect(terminate).toHaveBeenCalledOnce()
+    } finally { await fiber.dispose() }
+  })
+
   it('transfers stream ownership to the dedicated Worker', async () => {
     vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:worker')
     vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
@@ -364,7 +407,7 @@ describe('file upload service', () => {
     already.abort()
     await expect((ctx.fileUpload as FileUploadRuntime).post({ path: 'upload', body: new Blob(), signal: already.signal }))
       .rejects.toMatchObject({ name: 'AbortError' })
-    expect(FakeWorker.all[4]?.postMessage).not.toHaveBeenCalled()
+    expect(FakeWorker.all).toHaveLength(4)
     await fiber.dispose()
   })
 })
@@ -444,6 +487,24 @@ describe('Session-addressed file upload', () => {
       [SESSION_ID, { data: 'AQ==' }, undefined],
     ])
     await fiber.dispose()
+  })
+
+  it('does not call either carrier for an already cancelled upload', async () => {
+    const fetch = vi.fn(() => Promise.resolve(new Response(null, { status: 200 })))
+    ;(globalThis as UploadGlobal).__DSH_FILE_UPLOAD__ = { fetch }
+    const { fiber, remote, service } = await scopedService()
+    const controller = new AbortController()
+    controller.abort()
+    try {
+      for (const body of [new Blob(['data']), Uint8Array.of(1)]) {
+        await expect(service.upload(SESSION_ID, body, undefined, controller.signal))
+          .rejects.toMatchObject({ name: 'AbortError' })
+      }
+      await expect(service.uploadImage(SESSION_ID, new Blob(['data']), 'image/png', undefined, controller.signal))
+        .rejects.toMatchObject({ name: 'AbortError' })
+      expect(fetch).not.toHaveBeenCalled()
+      expect(remote).not.toHaveBeenCalled()
+    } finally { await fiber.dispose() }
   })
 
   it('rejects malformed background results', async () => {
