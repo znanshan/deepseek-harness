@@ -512,17 +512,22 @@ describe('Session file uploads', () => {
     }
   })
 
-  it.each(['none', 'zstd'] as const)('confirms an original receipt across a normal %s log append', async (compression) => {
+  it.each([
+    ['none', 1], ['zstd', 1], ['none', 2], ['zstd', 2],
+  ] as const)('confirms an original receipt across %s log append windows (%d)', async (compression, windows) => {
     const { ctx, controller, agent, followup } = await uploadHarness()
     const root = await mkdtemp(join(tmpdir(), 'prompt-durable-append-'))
     await ctx.plugin(JsonlSessionPersistence, { root, compression })
     const writer = await ctx.sessionPersistence.create(agent.session.header)
     const stat = ctx.sessionPersistence.stat.bind(ctx.sessionPersistence)
-    const snapshot = vi.spyOn(ctx.sessionPersistence, 'stat').mockImplementationOnce(async (id, options) => {
+    let appended = 0
+    let observations = 0
+    const snapshot = vi.spyOn(ctx.sessionPersistence, 'stat').mockImplementation(async (id, options) => {
       const before = await stat(id, options)
+      if (observations++ % 2 !== 0 || appended >= windows) return before
       agent.session.append('user/message', createUserMessage({
         content: [{ type: 'text', text: 'concurrent ordinary append' }],
-        source: { kind: 'user', rpcId: 'req-concurrent' as SessionRequestId },
+        source: { kind: 'user', rpcId: `req-concurrent-${++appended}` as SessionRequestId },
       }), { surfaceOp: 'append' })
       await ctx.sessions.flush(agent.session)
       expect((await stat(id, options))?.revision).not.toBe(before?.revision)
@@ -535,8 +540,9 @@ describe('Session file uploads', () => {
         messageId: agent.inbox.nextTurn[0]!.id, seq: 0, requestProof: expect.stringMatching(/^v1:[a-f0-9]{64}$/),
       } })
       expect(followup).toHaveBeenCalledOnce()
+      expect(appended).toBe(windows)
       await using reader = await ctx.sessionPersistence.open(agent.id, 'read')
-      expect((await reader.read(0, 2)).events).toEqual(agent.session.snapshotEvents().slice(0, 2))
+      expect((await reader.read(0, windows + 1)).events).toEqual(agent.session.snapshotEvents().slice(0, windows + 1))
     } finally {
       snapshot.mockRestore()
       await writer.close()
@@ -563,7 +569,7 @@ describe('Session file uploads', () => {
     try {
       const request = { ...promptRequest([{ type: 'text', text: 'durable once' }]), durability: 'required' as const }
       await expect(controller.prompt(request, USER_SOURCE)).rejects.toMatchObject({ code: 'session/request-unknown' })
-      expect(appended).toBeGreaterThan(2)
+      expect(appended).toBe(6)
       expect(followup).toHaveBeenCalledOnce()
     } finally {
       snapshot.mockRestore()
