@@ -56,7 +56,7 @@ The Host plugin provides `ctx.fileUploads`. It owns the authenticated streaming 
 
 </details>
 
-Each upload receipt belongs to one exact Session, and each request uses one selected carrier. Unsupported stream carriers fail before the body is sent.
+Each upload receipt belongs to one exact Session and issuing principal, and each request uses one selected carrier. Unsupported stream carriers fail before the body is sent.
 
 -----
 

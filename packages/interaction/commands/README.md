@@ -96,7 +96,7 @@ Registrations live in global and agent-scoped layers merged per agent via `Scope
 
 ### Attachment admission
 
-Attachment enforcement happens in the executor: images are committed through `admitEncodedImages`, files are resolved through the single Session-aware receipt provider, and the executor restores their original mixed order before calling the handler. Validation rejection starts no attachment writes. An image-storage failure can leave unreachable content-addressed objects for deferred collection, but publishes no model-visible message. Cancellation is honored before the handler runs. Command errors leave the dispatching composer's draft and attachment cards intact.
+Attachment enforcement happens in the executor: images are committed through `admitEncodedImages`, files are resolved through the single receipt provider, with the exact Session and authenticated caller, and the executor restores their original mixed order before calling the handler. Validation rejection starts no attachment writes. An image-storage failure can leave unreachable content-addressed objects for deferred collection, but publishes no model-visible message. Cancellation is honored before the handler runs. Command errors leave the dispatching composer's draft and attachment cards intact.
 
 </details>
 
