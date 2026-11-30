@@ -576,6 +576,84 @@ describe('Session file uploads', () => {
     await expect(uploading).rejects.toMatchObject({ code: 'session/not-found' })
   })
 
+  it.each(['encoded', 'stream'] as const)('withholds a %s receipt after cancellation during storage', async (mode) => {
+    const { uploads, agent, saveFile, saveFileStream } = await uploadHarness()
+    const abort = new AbortController()
+    const stored = Promise.withResolvers<FileAttachmentRef>()
+    const save = mode === 'encoded' ? saveFile : saveFileStream
+    save.mockReturnValueOnce(stored.promise)
+    const uploading = mode === 'encoded'
+      ? uploads.upload(agent, { data: 'AAAA' }, abort.signal)
+      : uploads.uploadStream({ sessionId: SESSION, data: chunks([1, 2, 3]), signal: abort.signal })
+    await vi.waitFor(() => { expect(save).toHaveBeenCalledOnce() })
+    abort.abort()
+    stored.resolve({ attachmentId: AttachmentId(`sha256:${'ab'.repeat(32)}`), name: 'file', bytes: 3 })
+    await expect(uploading).rejects.toThrow()
+  })
+
+  it.each(['file', 'image'] as const)('does not resolve a cold target for an already-cancelled %s upload', async (mode) => {
+    const { uploads, agent, disposeAgent, saveFileStream, saveImages } = await uploadHarness()
+    await disposeAgent()
+    const resolve = vi.fn(async () => agent)
+    const dispose = uploads.registerAgentResolver(resolve)
+    try {
+      const abort = new AbortController()
+      abort.abort()
+      const request = { sessionId: SESSION, data: chunks([1, 2, 3]), signal: abort.signal }
+      await expect(mode === 'file' ? uploads.uploadStream(request)
+        : uploads.uploadImageStream({ ...request, mediaType: 'image/png' })).rejects.toThrow()
+      expect(resolve).not.toHaveBeenCalled()
+      expect(saveFileStream).not.toHaveBeenCalled()
+      expect(saveImages).not.toHaveBeenCalled()
+    } finally { dispose() }
+  })
+
+  it('does not start encoded storage for a detached Agent', async () => {
+    const { uploads, agent, saveFile, disposeAgent } = await uploadHarness()
+    await disposeAgent()
+    await expect(uploads.upload(agent, { data: 'AAAA' }, new AbortController().signal))
+      .rejects.toMatchObject({ code: 'session/not-found' })
+    expect(saveFile).not.toHaveBeenCalled()
+  })
+
+  it('does not persist an image if its Agent disappears while reading the body', async () => {
+    const { uploads, saveImages, disposeAgent } = await uploadHarness()
+    await expect(uploads.uploadImageStream({
+      sessionId: SESSION,
+      mediaType: 'image/png',
+      data: (async function* (): AsyncIterable<Uint8Array> {
+        yield Uint8Array.of(1, 2, 3)
+        await disposeAgent()
+      })(),
+    })).rejects.toMatchObject({ code: 'session/not-found' })
+    expect(saveImages).not.toHaveBeenCalled()
+  })
+
+  it.each(['file', 'image'] as const)('does not start %s storage if cancelled while the ordinary target resolver waits', async (mode) => {
+    const { ctx, uploads, agent, disposeAgent, saveFileStream, saveImages } = await uploadHarness()
+    await disposeAgent()
+    const wait = Promise.withResolvers<undefined>()
+    const resolve = vi.fn(async () => {
+      await wait.promise
+      await ctx.agents.register(agent)
+      return agent
+    })
+    const dispose = uploads.registerAgentResolver(resolve)
+    try {
+      const abort = new AbortController()
+      const request = { sessionId: SESSION, data: chunks([1, 2, 3]), signal: abort.signal }
+      const pending = mode === 'file' ? uploads.uploadStream(request)
+        : uploads.uploadImageStream({ ...request, mediaType: 'image/png' })
+      const rejected = expect(pending).rejects.toThrow()
+      await vi.waitFor(() => { expect(resolve).toHaveBeenCalledOnce() })
+      abort.abort()
+      wait.resolve(undefined)
+      await rejected
+      expect(saveFileStream).not.toHaveBeenCalled()
+      expect(saveImages).not.toHaveBeenCalled()
+    } finally { wait.resolve(undefined); dispose() }
+  })
+
   it('resolves a cold ordinary Agent and releases the resolver with its registering fiber', async () => {
     const { ctx, uploads, agent, disposeAgent } = await uploadHarness()
     await disposeAgent()

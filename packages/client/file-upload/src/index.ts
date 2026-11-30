@@ -116,11 +116,11 @@ export class FileUploads extends TypertRemoteService {
   async upload(agent: Agent, request: EncodedFileUploadRequest, signal: AbortSignal): Promise<FileUploadValue> {
     signal.throwIfAborted()
     const principal = structuredClone(principalOf(this.ctx.invocation))
-    const file = await this.store(agent, async () => this.ctx.attachments.admitEncodedFile({
+    const file = await this.store(agent, signal, async () => this.ctx.attachments.admitEncodedFile({
       data: request.data,
       ...(request.name === undefined ? {} : { name: request.name }),
     }))
-    return { receiptId: this.stage(agent, { type: 'file', attachment: file }, principal), file }
+    return { receiptId: this.stage(agent, { type: 'file', attachment: file }, signal, principal), file }
   }
 
   /**
@@ -134,13 +134,14 @@ export class FileUploads extends TypertRemoteService {
     readonly signal?: AbortSignal
     readonly name?: string
   }): Promise<FileUploadValue> {
+    request.signal?.throwIfAborted()
     const agent = await this.resolveAgent(request.sessionId)
-    const file = await this.store(agent, async () => this.ctx.attachments.saveFileStream({
+    const file = await this.store(agent, request.signal, async () => this.ctx.attachments.saveFileStream({
       data: request.data,
       ...(request.signal === undefined ? {} : { signal: request.signal }),
       ...(request.name === undefined ? {} : { name: request.name }),
     }))
-    return { receiptId: this.stage(agent, { type: 'file', attachment: file }), file }
+    return { receiptId: this.stage(agent, { type: 'file', attachment: file }, request.signal), file }
   }
 
   /**
@@ -162,6 +163,7 @@ export class FileUploads extends TypertRemoteService {
     readonly signal?: AbortSignal
     readonly name?: string
   }): Promise<ImageUploadValue> {
+    request.signal?.throwIfAborted()
     const agent = await this.resolveAgent(request.sessionId)
     const limits = this.ctx.attachments.imageLimits
     const mediaType = limits.mediaTypes.find(type => type === request.mediaType)
@@ -172,11 +174,12 @@ export class FileUploads extends TypertRemoteService {
         { reason: 'UNSUPPORTED_IMAGE_TYPE' } as never,
       )
     }
-    const staged = await this.store(agent, async () => {
+    const staged = await this.store(agent, request.signal, async () => {
       // One image must also fit a whole message; stop at the smaller bound, as read-image does.
       const data = await readAtMost(request.data, Math.min(limits.maxImageBytes, limits.maxMessageImageBytes), request.signal)
       // readAtMost checks cancellation per chunk; an abort after the last chunk still stops here.
       request.signal?.throwIfAborted()
+      this.assertLiveAgent(agent)
       const refs = await this.ctx.attachments.saveImages([{
         data,
         mediaType,
@@ -186,7 +189,7 @@ export class FileUploads extends TypertRemoteService {
       // saveImages returns one reference per input, in input order.
       return { type: 'image' as const, attachment: refs[0] as ImageAttachmentRef, encodedBytes: data.byteLength }
     })
-    return { receiptId: this.stage(agent, staged), image: staged.attachment }
+    return { receiptId: this.stage(agent, staged, request.signal), image: staged.attachment }
   }
 
   /**
@@ -242,10 +245,14 @@ export class FileUploads extends TypertRemoteService {
   }
 
   /** Store one upload for an ordinary Agent; storage failures become Remote failures. */
-  private async store<T>(agent: Agent, save: () => Promise<T>): Promise<T> {
+  private async store<T>(agent: Agent, signal: AbortSignal | undefined, save: () => Promise<T>): Promise<T> {
     this.assertOrdinaryAgent(agent)
+    this.assertLiveAgent(agent)
     try {
-      return await save()
+      signal?.throwIfAborted()
+      const value = await save()
+      signal?.throwIfAborted()
+      return value
     } catch (error) {
       if (remoteErrorOf(error) !== undefined) throw error
       if (this.ctx.attachments.isAttachmentError(error)) {
@@ -261,14 +268,9 @@ export class FileUploads extends TypertRemoteService {
   }
 
   /** Stage one stored upload under a new receipt for the Agent's exact Session. */
-  private stage(agent: Agent, attachment: StagedAttachment, principal?: Principal): FileUploadReceiptId {
-    if (this.ctx.agents.get(agent.id) !== agent) {
-      throw new RemoteError(
-        'session/not-found',
-        `session "${agent.id}" was disposed before its file upload completed`,
-        { sessionId: agent.id },
-      )
-    }
+  private stage(agent: Agent, attachment: StagedAttachment, signal: AbortSignal | undefined, principal?: Principal): FileUploadReceiptId {
+    signal?.throwIfAborted()
+    this.assertLiveAgent(agent)
     let staged = this.stagedFiles.get(agent.session)
     if (staged === undefined) {
       staged = new Map()
@@ -277,6 +279,16 @@ export class FileUploads extends TypertRemoteService {
     const receiptId = randomUUID() as FileUploadReceiptId
     staged.set(receiptId, { attachment, principal })
     return receiptId
+  }
+
+  private assertLiveAgent(agent: Agent): void {
+    if (this.ctx.agents.get(agent.id) !== agent) {
+      throw new RemoteError(
+        'session/not-found',
+        `session "${agent.id}" was disposed before its file upload completed`,
+        { sessionId: agent.id },
+      )
+    }
   }
 
   private async resolveAgent(sessionId: SessionId): Promise<Agent> {
