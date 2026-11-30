@@ -2,10 +2,11 @@
 
 import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
-import type { Context } from '@deepseek-ai/cordis'
+import { symbols, type Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
 import type {} from '@deepseek-ai/dsh-client-connection'
+import type {} from '@deepseek-ai/dsh-api-remote-access'
 import type { CommandFileReceiptResolver } from '@deepseek-ai/dsh-commands'
 import type { Session, SessionEvent, SessionId } from '@deepseek-ai/dsh-session'
 import { principalOf, Remote, RemoteError, remoteErrorOf, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
@@ -116,10 +117,35 @@ export class FileUploads extends TypertRemoteService {
   async upload(agent: Agent, request: EncodedFileUploadRequest, signal: AbortSignal): Promise<FileUploadValue> {
     signal.throwIfAborted()
     const principal = structuredClone(principalOf(this.ctx.invocation))
+    const args = { agentId: agent.id, request }
+    const resource = { kind: 'session' as const, id: agent.id }
+    const access = this.ctx.get('remoteAccess')
+    const accessIdentity = access === undefined ? undefined : Reflect.get(access, symbols.original) ?? access
+    const invocation = this.ctx.invocation
+    const admit = principal === undefined ? undefined : access?.bindObservedAdmission(resource, args, signal)
+    const check = (kind: 'file-upload-storage' | 'file-upload-receipt'): void => {
+      if (principal === undefined) return
+      const allowed = (): boolean => {
+        const current = this.ctx.get('remoteAccess')
+        return !signal.aborted && invocation !== undefined
+        && !invocation.signal.aborted && !invocation.peer.signal.aborted
+        && access !== undefined && current !== undefined
+        && (Reflect.get(current, symbols.original) ?? current) === accessIdentity
+        && (admit !== undefined || current.bindObservedAdmission(resource, args, signal) === undefined)
+        && access.decide({ principal, action: 'fileUploads/upload', resources: [resource], args }).kind === 'allow'
+        && this.ctx.agents.get(agent.id) === agent && this.ctx.sessions.get(agent.id) === agent.session
+        && agent.session.header.origin === undefined
+      }
+      if (!allowed() || (admit !== undefined && !admit({ kind, session: agent.session })) || !allowed()) {
+        throw new RemoteError('remote-access/denied', 'File upload is unavailable', { action: 'fileUploads/upload', reason: 'no-allow' })
+      }
+    }
+    check('file-upload-storage')
     const file = await this.store(agent, signal, async () => this.ctx.attachments.admitEncodedFile({
       data: request.data,
       ...(request.name === undefined ? {} : { name: request.name }),
     }))
+    check('file-upload-receipt')
     return { receiptId: this.stage(agent, { type: 'file', attachment: file }, signal, principal), file }
   }
 

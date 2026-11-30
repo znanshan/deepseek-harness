@@ -58,6 +58,8 @@ The Host plugin provides `ctx.fileUploads`. It owns the authenticated streaming 
 
 Each upload receipt belongs to one exact Session and issuing principal, and each request uses one selected carrier. Unsupported stream carriers fail before the body is sent.
 
+For a non-owner encoded Remote upload, the Host rechecks the Session grant before storing bytes and before issuing the receipt. A policy with additional call qualification must admit both actual effects on the same live ordinary Session. Revocation during storage prevents receipt publication; already stored content may remain. The raw HTTP route remains owner-only.
+
 -----
 
 <a id="further-exploration"></a>
