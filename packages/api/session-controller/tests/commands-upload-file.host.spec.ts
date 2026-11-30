@@ -267,6 +267,70 @@ describe('Session file uploads', () => {
     expect(uploads.resolve(agent, receipt.receiptId, principal)).toBeUndefined()
   })
 
+  it('requires distinct observed admission to consume a staged attachment in a qualified prompt', async () => {
+    const { ctx, controller, uploads, agent, followup } = await uploadHarness()
+    const principal: Principal = { kind: 'test-guest', guest: 'qualified-uploader' }
+    const foreign: Principal = { kind: 'test-guest', guest: 'foreign-uploader' }
+    const signal = new AbortController().signal
+    const invocation: RemoteInvocation = {
+      request: { namespace: 'fileUploads', method: 'upload', args: {} },
+      service: 'fileUploads',
+      peer: { id: 'upload-peer' as PeerId, ctx, principal, interactions: 'answer', signal, dispose: async () => {} },
+      signal,
+      uplink: <In>(): AsyncIterable<In> => ({ [Symbol.asyncIterator]: () => ({ next: async () => ({ done: true, value: undefined }) }) }),
+    }
+    const staged = await ctx.extend({ invocation }).fileUploads.upload(agent, { data: 'AQID' }, signal)
+    const owner = await uploads.upload(agent, { data: 'AAAA' }, signal)
+    const request = promptRequest([{ type: 'file', receiptId: staged.receiptId }])
+    const source: MessageSource = { ...USER_SOURCE, principal }
+    const before = agent.session.snapshotEvents()
+    const observed = (kind: string) => (effect: unknown) => typeof effect === 'object' && effect !== null
+      && 'kind' in effect && effect.kind === kind && 'session' in effect && effect.session === agent.session
+    const textOnly = observed('session-prompt')
+    const attachmentOnly = observed('session-prompt-attachments')
+    await expect(controller.prompt(request, source, textOnly)).rejects.toMatchObject({ code: 'remote-access/denied' })
+    await expect(controller.prompt(promptRequest([{ type: 'file', receiptId: owner.receiptId }]), USER_SOURCE, attachmentOnly))
+      .rejects.toMatchObject({ code: 'remote-access/denied' })
+    await expect(controller.prompt(request, { ...USER_SOURCE, principal: foreign }, attachmentOnly))
+      .rejects.toMatchObject({ code: 'session/attachment-invalid', details: { reason: 'FILE_NOT_STAGED' } })
+    await expect(controller.prompt(promptRequest([{ type: 'file', receiptId: owner.receiptId }]), source, attachmentOnly))
+      .rejects.toMatchObject({ code: 'session/attachment-invalid', details: { reason: 'FILE_NOT_STAGED' } })
+    await expect(controller.prompt(promptRequest([{ type: 'image', mediaType: 'image/png', data: 'AAAA' }]), source, attachmentOnly))
+      .rejects.toMatchObject({ code: 'remote-access/denied' })
+    await expect(controller.prompt({ ...request, mode: 'steer' }, source, attachmentOnly))
+      .rejects.toMatchObject({ code: 'remote-access/denied' })
+    const admitContent = ctx.attachments.admitPromptContent.bind(ctx.attachments)
+    const entered = Promise.withResolvers<undefined>()
+    const release = Promise.withResolvers<undefined>()
+    let permitted = true
+    const admit = vi.spyOn(ctx.attachments, 'admitPromptContent').mockImplementationOnce(async (content) => {
+      entered.resolve(undefined)
+      await release.promise
+      return admitContent(content)
+    })
+    try {
+      const pending = controller.prompt(request, source, effect => permitted && attachmentOnly(effect))
+      const rejected = expect(pending).rejects.toMatchObject({ code: 'remote-access/denied' })
+      await entered.promise
+      permitted = false
+      release.resolve(undefined)
+      await rejected
+    } finally {
+      release.resolve(undefined)
+      admit.mockRestore()
+    }
+    expect(uploads.resolve(agent, staged.receiptId, principal)).toEqual({ type: 'file', attachment: staged.file })
+    expect(agent.session.snapshotEvents()).toEqual(before)
+    expect(followup).not.toHaveBeenCalled()
+    await expect(controller.prompt(request, source, attachmentOnly)).resolves.toEqual({ accepted: true })
+    expect(followup).toHaveBeenCalledOnce()
+    const delivered = agent.inbox.nextTurn[0]!
+    expect(delivered.content).toEqual([{ type: 'file', attachment: staged.file }])
+    expect(delivered.source).toMatchObject({ principal, rpcId: request.requestId })
+    agent.session.append('user/message', delivered, { surfaceOp: 'append' })
+    expect(uploads.resolve(agent, staged.receiptId, principal)).toBeUndefined()
+  })
+
   it.each(['none', 'zstd'] as const)('returns a durable first-insertion receipt only after the exact %s writer barrier', async (compression) => {
     const { ctx, controller, agent, followup } = await uploadHarness()
     const root = await mkdtemp(join(tmpdir(), 'prompt-durable-'))

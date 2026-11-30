@@ -437,13 +437,18 @@ export class SessionCommandController {
     const requireDurability = request.durability === 'required'
     const unknown = (): RemoteError => new RemoteError('session/request-unknown', 'original prompt durability cannot be established', {})
     if (requireDurability && persistenceIdentity === undefined) throw unknown()
-    // Qualified callers require a live ordinary Agent and fresh text input.
-    // Reconciliation, cold activation, continuation and attachments are separate effects.
+    // Qualified callers require a live ordinary Agent and fresh queue input.
+    // Receipt consumption has its own observed effect; inline images, cold
+    // activation and continuation remain outside this admission.
+    const usesReceipts = request.content.some(part => part.type === 'file')
     if (admitTarget !== undefined && (request.mode !== 'queue' || request.content.length === 0
-      || request.content.some(part => part.type !== 'text'))) return this.commandDenied('session/prompt')
+      || request.content.some(part => part.type !== 'text' && part.type !== 'file')
+      || (usesReceipts && (!('principal' in source) || source.principal === undefined)))) return this.commandDenied('session/prompt')
     const agent = admitTarget === undefined ? await this.resolveAgent(request.sessionId) : this.ctx.agents.get(request.sessionId)
     if (agent === undefined) return this.commandDenied('session/prompt')
-    const checkTarget = (): void => this.checkCommand(agent, 'session/prompt', admitTarget, { kind: 'session-prompt', session: agent.session })
+    const checkTarget = (): void => this.checkCommand(agent, 'session/prompt', admitTarget, {
+      kind: usesReceipts ? 'session-prompt-attachments' : 'session-prompt', session: agent.session,
+    })
     const beforeWrite = (): boolean => {
       signal?.throwIfAborted()
       checkTarget()
