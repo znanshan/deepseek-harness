@@ -19,7 +19,7 @@ import type { FileUploadReceiptId } from '@deepseek-ai/dsh-client-file-upload/ty
 import type { PeerId, Principal, RemoteInvocation } from '@deepseek-ai/dsh-typert-protocol'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import * as JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { ApiSessionAgentController } from '../src/agent.ts'
@@ -297,6 +297,103 @@ describe('Session file uploads', () => {
         .rejects.toMatchObject({ code: 'session/request-unknown' })
       expect(followup).toHaveBeenCalledOnce()
     } finally {
+      await writer.close()
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it.each(['none', 'zstd'] as const)('confirms an original receipt across a normal %s log append', async (compression) => {
+    const { ctx, controller, agent, followup } = await uploadHarness()
+    const root = await mkdtemp(join(tmpdir(), 'prompt-durable-append-'))
+    await ctx.plugin(JsonlSessionPersistence, { root, compression })
+    const writer = await ctx.sessionPersistence.create(agent.session.header)
+    const stat = ctx.sessionPersistence.stat.bind(ctx.sessionPersistence)
+    const snapshot = vi.spyOn(ctx.sessionPersistence, 'stat').mockImplementationOnce(async (id, options) => {
+      const before = await stat(id, options)
+      agent.session.append('user/message', createUserMessage({
+        content: [{ type: 'text', text: 'concurrent ordinary append' }],
+        source: { kind: 'user', rpcId: 'req-concurrent' as SessionRequestId },
+      }), { surfaceOp: 'append' })
+      await ctx.sessions.flush(agent.session)
+      expect((await stat(id, options))?.revision).not.toBe(before?.revision)
+      return before
+    })
+    try {
+      const request = { ...promptRequest([{ type: 'text', text: 'durable once' }]), durability: 'required' as const }
+      const result = await controller.prompt(request, USER_SOURCE)
+      expect(result).toEqual({ accepted: true, durable: {
+        messageId: agent.inbox.nextTurn[0]!.id, seq: 0, requestProof: expect.stringMatching(/^v1:[a-f0-9]{64}$/),
+      } })
+      expect(followup).toHaveBeenCalledOnce()
+      await using reader = await ctx.sessionPersistence.open(agent.id, 'read')
+      expect((await reader.read(0, 2)).events).toEqual(agent.session.snapshotEvents().slice(0, 2))
+    } finally {
+      snapshot.mockRestore()
+      await writer.close()
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it.each(['none', 'zstd'] as const)('keeps UNKNOWN when %s confirmation never reaches a stable revision', async (compression) => {
+    const { ctx, controller, agent, followup } = await uploadHarness()
+    const root = await mkdtemp(join(tmpdir(), 'prompt-durable-churn-'))
+    await ctx.plugin(JsonlSessionPersistence, { root, compression })
+    const writer = await ctx.sessionPersistence.create(agent.session.header)
+    const stat = ctx.sessionPersistence.stat.bind(ctx.sessionPersistence)
+    let appended = 0
+    const snapshot = vi.spyOn(ctx.sessionPersistence, 'stat').mockImplementation(async (id, options) => {
+      const before = await stat(id, options)
+      agent.session.append('user/message', createUserMessage({
+        content: [{ type: 'text', text: 'concurrent ordinary append' }],
+        source: { kind: 'user', rpcId: `req-churn-${++appended}` as SessionRequestId },
+      }), { surfaceOp: 'append' })
+      await ctx.sessions.flush(agent.session)
+      return before
+    })
+    try {
+      const request = { ...promptRequest([{ type: 'text', text: 'durable once' }]), durability: 'required' as const }
+      await expect(controller.prompt(request, USER_SOURCE)).rejects.toMatchObject({ code: 'session/request-unknown' })
+      expect(appended).toBeGreaterThan(2)
+      expect(followup).toHaveBeenCalledOnce()
+    } finally {
+      snapshot.mockRestore()
+      await writer.close()
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it.each(['none', 'zstd'] as const)('refuses a %s generation substitution even after a live append', async (compression) => {
+    const { ctx, controller, agent, followup } = await uploadHarness()
+    const root = await mkdtemp(join(tmpdir(), 'prompt-durable-generation-'))
+    await ctx.plugin(JsonlSessionPersistence, { root, compression })
+    const writer = await ctx.sessionPersistence.create(agent.session.header)
+    const stat = ctx.sessionPersistence.stat.bind(ctx.sessionPersistence)
+    let substituted: string | undefined
+    const snapshot = vi.spyOn(ctx.sessionPersistence, 'stat')
+      .mockImplementationOnce(stat)
+      .mockImplementationOnce(async (id, options) => {
+        agent.session.append('user/message', createUserMessage({
+          content: [{ type: 'text', text: 'concurrent ordinary append' }],
+          source: { kind: 'user', rpcId: 'req-concurrent' as SessionRequestId },
+        }), { surfaceOp: 'append' })
+        await ctx.sessions.flush(agent.session)
+        const before = await stat(id, options)
+        if (before?.location?.kind !== 'jsonl') throw new Error('missing materialized JSONL fixture')
+        const path = before.location.path
+        const bytes = await readFile(path)
+        await rename(path, path + '.displaced')
+        await writeFile(path, bytes)
+        substituted = path
+        return stat(id, options)
+      })
+    try {
+      const request = { ...promptRequest([{ type: 'text', text: 'durable once' }]), durability: 'required' as const }
+      await expect(controller.prompt(request, USER_SOURCE)).rejects.toMatchObject({ code: 'session/request-unknown' })
+      expect(substituted).toBeDefined()
+      expect(await readFile(substituted!)).toEqual(await readFile(substituted! + '.displaced'))
+      expect(followup).toHaveBeenCalledOnce()
+    } finally {
+      snapshot.mockRestore()
       await writer.close()
       await rm(root, { recursive: true, force: true })
     }
