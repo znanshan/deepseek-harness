@@ -35,6 +35,8 @@ kind: "package-reference"
 
 -----
 
+精确 Fetch 路由默认仅限 Owner。显式登记的受限 handler 接收已认证 Peer，以及与请求、Peer、路由生命周期绑定的取消信号；登记该 handler 的 feature 必须核验自身实际效果的权限。非 Owner 不会进入 Owner handler。
+
 <a id="browser-authentication-and-request-trust"></a>
 ## 浏览器认证与请求信任
 

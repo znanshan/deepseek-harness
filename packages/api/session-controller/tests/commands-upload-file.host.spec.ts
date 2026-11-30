@@ -17,7 +17,7 @@ import { createScope } from '@deepseek-ai/dsh-scope'
 import FileUploads from '@deepseek-ai/dsh-client-file-upload'
 import RemoteAccessService from '@deepseek-ai/dsh-api-remote-access'
 import type { FileUploadReceiptId } from '@deepseek-ai/dsh-client-file-upload/types'
-import type { PeerId, Principal, RemoteInvocation } from '@deepseek-ai/dsh-typert-protocol'
+import type { PeerId, PeerScope, Principal, RemoteInvocation } from '@deepseek-ai/dsh-typert-protocol'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import * as JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
 import { mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises'
@@ -66,6 +66,7 @@ async function uploadHarness(
   disposeAgent: () => Promise<void>
   detachSession: () => void
   uploadRoute: (request: Request) => Promise<Response>
+  restrictedUpload: (request: Request, peer: PeerScope, signal: AbortSignal) => Promise<Response>
 }> {
   const ctx = new Context()
   onTestFinished(() => ctx.fiber.dispose())
@@ -128,10 +129,15 @@ async function uploadHarness(
     AttachmentStore.prototype,
   ) as never)
   let uploadRoute: ((request: Request) => Promise<Response>) | undefined
+  let restrictedUpload: ((request: Request, peer: PeerScope, signal: AbortSignal) => Promise<Response>) | undefined
   ctx.provide('connection', {
     fetch: {
-      register: (route: { readonly fetch: (request: Request) => Promise<Response> }) => {
+      register: (route: {
+        readonly fetch: (request: Request) => Promise<Response>
+        readonly fetchRestricted?: typeof restrictedUpload
+      }) => {
         uploadRoute = route.fetch
+        restrictedUpload = route.fetchRestricted
         return () => {}
       },
     },
@@ -164,6 +170,7 @@ async function uploadHarness(
     disposeAgent,
     detachSession,
     uploadRoute,
+    restrictedUpload: restrictedUpload!,
   }
 }
 
@@ -180,6 +187,61 @@ function promptRequest(content: Parameters<SessionCommandController['prompt']>[0
 }
 
 describe('Session file uploads', () => {
+  it('requires raw-specific qualification and binds streamed file and image receipts to the exact Peer', async () => {
+    const { ctx, agent, uploads, restrictedUpload, saveFileStream, saveImages, disposeAgent } = await uploadHarness()
+    new RemoteAccessService(ctx)
+    const principal: Principal = { kind: 'test-guest', guest: 'raw-uploader' }
+    const signal = new AbortController().signal
+    const peer: PeerScope = { id: 'raw-peer' as PeerId, ctx, principal, interactions: 'answer', signal, dispose: async () => {} }
+    let permitted = false
+    const seen: string[] = []
+    ctx.remoteAccess.registerPolicy('test-guest', {
+      bindings: () => [{
+        role: { name: 'fixture:upload', resource: 'session', actions: ['fileUploads/upload'] },
+        resource: { kind: 'session', id: agent.id },
+      }],
+      qualifyCall: async call => permitted && call.args?.agentId === agent.id && call.args?.stream !== undefined
+        ? { kind: 'allow' } : { kind: 'deny', reason: 'no-allow' },
+      qualifyObserved: (call, effect) => {
+        const cut = effect as { kind: string; session: Session }
+        seen.push(cut.kind)
+        return permitted && call.args?.stream !== undefined && cut.session === agent.session
+          && ['file-upload-storage', 'file-upload-receipt'].includes(cut.kind)
+          ? { kind: 'allow' } : { kind: 'deny', reason: 'no-allow' }
+      },
+    })
+    const invoke = (mediaType?: string) => restrictedUpload(new Request(
+      'http://host/api/session/uploadFileBinary?sessionId=' + agent.id + '&name=shot.png'
+      + (mediaType === undefined ? '' : '&mediaType=' + mediaType),
+      { method: 'POST', headers: { 'content-type': 'application/octet-stream' }, body: new Blob([Uint8Array.of(1,2,3)]) },
+    ), peer, signal)
+    expect((await invoke()).status).toBe(403)
+    expect(saveFileStream).not.toHaveBeenCalled()
+    permitted = true
+    const file = await (await invoke()).json() as { ok: boolean; value: { receiptId: FileUploadReceiptId; file: FileAttachmentRef } }
+    expect(file.ok).toBe(true)
+    expect(file.value.file.bytes).toBe(3)
+    expect(uploads.resolve(agent, file.value.receiptId, principal)).toEqual({ type: 'file', attachment: file.value.file })
+    expect(uploads.resolve(agent, file.value.receiptId)).toBeUndefined()
+    saveImages.mockResolvedValueOnce([STAGED_IMAGE])
+    const image = await (await invoke('image/png')).json() as { ok: boolean; value: { receiptId: FileUploadReceiptId; image: ImageAttachmentRef } }
+    expect(image.ok).toBe(true)
+    expect(uploads.resolve(agent, image.value.receiptId, principal)).toEqual({ type: 'image', attachment: STAGED_IMAGE, encodedBytes: 3 })
+    expect(uploads.resolve(agent, image.value.receiptId)).toBeUndefined()
+    const save = saveFileStream.getMockImplementation() as (input: SaveFileStreamAttachment) => Promise<FileAttachmentRef>
+    saveFileStream.mockImplementationOnce(async (input) => {
+      const result = await save(input)
+      permitted = false
+      return result
+    })
+    expect((await invoke()).status).toBe(403)
+    expect(seen).toContain('file-upload-receipt')
+    permitted = true
+    await disposeAgent()
+    expect((await invoke()).status).toBe(403)
+    expect(saveFileStream).toHaveBeenCalledTimes(2)
+  })
+
   it.each(['none', 'zstd'] as const)('reconciles a cold original %s input without activating or replaying it', async (compression) => {
     const { ctx, controller, agent, followup, disposeAgent, detachSession } = await uploadHarness()
     const root = await mkdtemp(join(tmpdir(), 'prompt-cold-reconcile-'))

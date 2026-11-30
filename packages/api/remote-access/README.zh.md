@@ -37,6 +37,8 @@ kind: "package-reference"
 
 `admitCall(request, signal)` 在普通 grant 成立后、Gateway lookup 前执行可选的异步 `qualifyCall`，不能增加 grant；等待后须在同一 policy 登记下复查当前授权。`admitItem` 独立核定集合的 global action 和单项资源；无调用资格回调的 policy 保留同步过滤。`bindObservedAdmission` 将调用绑定到具体 owner 效果：声明任一资格回调的 policy 必须同步批准实际原生观察并复查当前授权；非法结果、异常、策略撤回或取消均拒绝。这些是附加 Host 检查，不新增 snapshot grant 或第二套 ACL。
 
+Gateway 之外的可信 Host 效果 owner 可使用 `admitObservedCall(peer, call, signal)`，提供已认证 Peer 及由 owner 校验的精确资源和参数。必须同时具备调用与效果资格核验，返回的同步检查绑定同一 policy 登记及 Peer／请求生命周期。缺少授权或资格、策略替换或撤权均不构成执行效果的权限。
+
 role `{ name, resource, actions }` 是普通值，表示限定一种资源种类（`global` 或在 `TypertResourceMap` 中声明的种类）的 action 集合。binding `{ role, resource, condition? }` 在该 role 种类的一个资源上授予该 role。policy 根据预先载入内存的状态同步回答 `bindings(principal)` 与可选的 `explain(request)`。只有在每个已解析资源上都有某个 binding 指向该资源、其 role 列出该 action、且没有 condition 或 condition 放行时，请求才被放行。资源之间相互独立：`global` 上的授权不蕴含任何其他资源上的授权，任何资源也不蕴含另一个资源。condition 收到 `{ action, resource, args? }`，只对资源与 role 都匹配的 binding 调用；事件、快照与列表过滤时没有 `args`。`bindings()` 在每次 `decide()`、每次 `allows()` 判定与每次快照计算中各调用一次，不跨判定缓存，因此依赖时间的状态对下一次调用即时生效。
 
 Gateway 依次从 `@Remote` 与 `@RemoteScope` 的 `resources` 读取函数、lookup 与 Host Context adapter 的 `resource` 声明、`typert.resources` 中的默认字段或 resolver 声明解析资源，解析顺序由 [API Gateway](../gateway/README.zh.md) 负责；本包不读取任何参数字段。不指明任何资源的调用只访问 `global` 资源，因此只有 `global` 级 role 能放行；把某个 action 放进 `global` 级 role，等于允许该 principal 在调用未指明的任何资源上调用它。资源非法的调用由 Gateway 以 `resource-invalid` 拒绝，不询问 `decide()`。

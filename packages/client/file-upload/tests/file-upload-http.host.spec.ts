@@ -44,6 +44,30 @@ function uploads(result: unknown): FileUploads & {
 }
 
 describe('background file upload Fetch route', () => {
+  it('settles a restricted body read when its route lifetime ends without cancelling the transport', async () => {
+    const service = uploads(Promise.resolve({}))
+    const abort = new AbortController()
+    const entered = Promise.withResolvers<undefined>()
+    const cancel = vi.fn()
+    const body = new ReadableStream<Uint8Array>({
+      pull() { entered.resolve(undefined); return new Promise(() => {}) },
+      cancel,
+    }, { highWaterMark: 0 })
+    const input = new Request('http://host/api/session/uploadFileBinary?sessionId=s1', {
+      method: 'POST', headers: { 'content-type': 'application/octet-stream' }, body, duplex: 'half',
+    } as RequestInit & { duplex: 'half' })
+    const pending = handleFileUploadHttp(service, input, { signal: abort.signal, upload: async (upload) => {
+      for await (const _chunk of upload.data) throw Error('unexpected body chunk')
+      throw Error('body read ended without cancellation')
+    } })
+    await entered.promise
+    abort.abort()
+    const response = await pending
+    expect(response.status).toBe(403)
+    expect(body.locked).toBe(false)
+    expect(cancel).not.toHaveBeenCalled()
+  }, 3000)
+
   it('accepts one authenticated streaming POST request', async () => {
     const service = uploads(Promise.resolve({}))
     expect((await handleFileUploadHttp(service, request({

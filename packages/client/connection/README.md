@@ -35,6 +35,8 @@ The browser uses HTTP POST for Remote unary calls. API Gateway owns the `/api/re
 
 -----
 
+Exact Fetch routes are owner-only by default. An explicit restricted handler receives the authenticated Peer and cancellation tied to the request, Peer, and route lifetime; the feature that registers it must authorize its own actual effects. The owner handler is never invoked for a non-owner.
+
 <a id="browser-authentication-and-request-trust"></a>
 ## Browser authentication and request trust
 

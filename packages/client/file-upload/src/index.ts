@@ -10,8 +10,8 @@ import type {} from '@deepseek-ai/dsh-api-remote-access'
 import type { CommandFileReceiptResolver } from '@deepseek-ai/dsh-commands'
 import type { Session, SessionEvent, SessionId } from '@deepseek-ai/dsh-session'
 import { principalOf, Remote, RemoteError, remoteErrorOf, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
-import type { Principal } from '@deepseek-ai/dsh-typert-protocol'
-import { handleFileUploadHttp } from './http-route.ts'
+import type { PeerScope, Principal } from '@deepseek-ai/dsh-typert-protocol'
+import { handleFileUploadHttp, type RawUploadRequest } from './http-route.ts'
 import { FILE_UPLOAD_PATH } from './protocol.ts'
 import type {
   EncodedFileUploadRequest, FileUploadReceiptId, FileUploadValue, ImageUploadValue, StagedAttachment,
@@ -25,6 +25,8 @@ declare module '@deepseek-ai/cordis' {
     fileUploads: FileUploads
   }
 }
+
+type UploadEffect = 'file-upload-storage' | 'file-upload-receipt'
 
 interface StagedFileUpload {
   readonly attachment: StagedAttachment
@@ -86,6 +88,9 @@ export class FileUploads extends TypertRemoteService {
         methods: ['POST'],
         requestBody: 'streaming',
         fetch: request => handleFileUploadHttp(this, request),
+        fetchRestricted: (request, peer, signal) => handleFileUploadHttp(this, request, {
+          signal, upload: upload => this.uploadRestricted(upload, peer, signal),
+        }),
       }),
       'file-upload: streaming route',
     )
@@ -162,12 +167,20 @@ export class FileUploads extends TypertRemoteService {
   }): Promise<FileUploadValue> {
     request.signal?.throwIfAborted()
     const agent = await this.resolveAgent(request.sessionId)
+    return this.storeRawFile(agent, request)
+  }
+
+  private async storeRawFile(
+    agent: Agent, request: RawUploadRequest, principal?: Principal, check?: (kind: UploadEffect) => void,
+  ): Promise<FileUploadValue> {
+    check?.('file-upload-storage')
     const file = await this.store(agent, request.signal, async () => this.ctx.attachments.saveFileStream({
       data: request.data,
       ...(request.signal === undefined ? {} : { signal: request.signal }),
       ...(request.name === undefined ? {} : { name: request.name }),
     }))
-    return { receiptId: this.stage(agent, { type: 'file', attachment: file }, request.signal), file }
+    check?.('file-upload-receipt')
+    return { receiptId: this.stage(agent, { type: 'file', attachment: file }, request.signal, principal), file }
   }
 
   /**
@@ -191,6 +204,12 @@ export class FileUploads extends TypertRemoteService {
   }): Promise<ImageUploadValue> {
     request.signal?.throwIfAborted()
     const agent = await this.resolveAgent(request.sessionId)
+    return this.storeRawImage(agent, request)
+  }
+
+  private async storeRawImage(
+    agent: Agent, request: RawUploadRequest, principal?: Principal, check?: (kind: UploadEffect) => void,
+  ): Promise<ImageUploadValue> {
     const limits = this.ctx.attachments.imageLimits
     const mediaType = limits.mediaTypes.find(type => type === request.mediaType)
     if (mediaType === undefined) {
@@ -200,12 +219,14 @@ export class FileUploads extends TypertRemoteService {
         { reason: 'UNSUPPORTED_IMAGE_TYPE' } as never,
       )
     }
+    check?.('file-upload-storage')
     const staged = await this.store(agent, request.signal, async () => {
       // One image must also fit a whole message; stop at the smaller bound, as read-image does.
       const data = await readAtMost(request.data, Math.min(limits.maxImageBytes, limits.maxMessageImageBytes), request.signal)
       // readAtMost checks cancellation per chunk; an abort after the last chunk still stops here.
       request.signal?.throwIfAborted()
       this.assertLiveAgent(agent)
+      check?.('file-upload-storage')
       const refs = await this.ctx.attachments.saveImages([{
         data,
         mediaType,
@@ -215,7 +236,51 @@ export class FileUploads extends TypertRemoteService {
       // saveImages returns one reference per input, in input order.
       return { type: 'image' as const, attachment: refs[0] as ImageAttachmentRef, encodedBytes: data.byteLength }
     })
-    return { receiptId: this.stage(agent, staged, request.signal), image: staged.attachment }
+    check?.('file-upload-receipt')
+    return { receiptId: this.stage(agent, staged, request.signal, principal), image: staged.attachment }
+  }
+
+  private async uploadRestricted(
+    request: RawUploadRequest, peer: PeerScope, signal: AbortSignal,
+  ): Promise<FileUploadValue | ImageUploadValue> {
+    const deny = (): never => { throw new RemoteError('remote-access/denied', 'File upload is unavailable', { action: 'fileUploads/upload', reason: 'no-allow' }) }
+    const access = this.ctx.get('remoteAccess')
+    if (access === undefined || signal.aborted) return deny()
+    const identity = Reflect.get(access, symbols.original) ?? access
+    const args = { agentId: request.sessionId, stream: {
+      ...(request.name === undefined ? {} : { name: request.name }),
+      ...(request.mediaType === undefined ? {} : { mediaType: request.mediaType }),
+    } }
+    const admission = await access.admitObservedCall(peer, {
+      action: 'fileUploads/upload', resources: [{ kind: 'session', id: request.sessionId }], args,
+    }, signal)
+    if (admission === undefined) return deny()
+    const agent = this.ctx.agents.get(request.sessionId)
+    if (agent === undefined) return deny()
+    const check = (kind: UploadEffect): void => {
+      const current = (): boolean => {
+        const service = this.ctx.get('remoteAccess')
+        return !signal.aborted && !peer.signal.aborted && service !== undefined
+          && (Reflect.get(service, symbols.original) ?? service) === identity
+          && this.ctx.agents.get(agent.id) === agent && this.ctx.sessions.get(agent.id) === agent.session
+          && agent.session.header.origin === undefined
+      }
+      if (!current() || !admission({ kind, session: agent.session }) || !current()) deny()
+    }
+    const data = async function* (): AsyncIterable<Uint8Array> {
+      check('file-upload-storage')
+      for await (const chunk of request.data) {
+        check('file-upload-storage')
+        yield chunk
+        check('file-upload-storage')
+      }
+      check('file-upload-storage')
+    }
+    const input = { ...request, signal, data: data() }
+    const principal = structuredClone(peer.principal)
+    return request.mediaType === undefined
+      ? this.storeRawFile(agent, input, principal, check)
+      : this.storeRawImage(agent, input, principal, check)
   }
 
   /**

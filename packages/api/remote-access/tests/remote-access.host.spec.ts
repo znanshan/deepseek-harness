@@ -171,6 +171,43 @@ function abortListenerCalls(spy: SpiedListenerMethod): number {
 }
 
 describe('RemoteAccessService registrations', () => {
+  it('binds an explicit observed call to the authenticated Peer and one policy generation', async () => {
+    const { ctx, access } = await setup()
+    const peer = new Peer(ctx, { principal: GUEST })
+    const request = { action: 'notes/write' as const, resources: [ROOM], args: { shelfId: ROOM.id } }
+    const effect = { shelf: ROOM }
+    let allowed = true
+    const bindings = (guest: Guest): readonly RemoteAccessBinding[] =>
+      guest.guest === GUEST.guest && allowed ? [{ role: SHELF_WRITER, resource: ROOM }] : []
+    const plain = access.registerPolicy('test-guest', { bindings })
+    expect(await access.admitObservedCall(peer, request, NEVER)).toBeUndefined()
+    plain()
+    const policy = {
+      bindings,
+      qualifyCall: async (call: RemoteAccessRequest<Guest>) => call.args?.shelfId === ROOM.id
+        ? { kind: 'allow' as const } : { kind: 'deny' as const, reason: 'no-allow' },
+      qualifyObserved: (call: RemoteAccessRequest<Guest>, actual: unknown) =>
+        call.principal.guest === GUEST.guest && actual === effect
+          ? { kind: 'allow' as const } : { kind: 'deny' as const, reason: 'no-allow' },
+    }
+    const release = access.registerPolicy('test-guest', policy)
+    const admit = await access.admitObservedCall(peer, request, NEVER)
+    expect(admit?.(effect)).toBe(true)
+    expect(admit?.({ ...effect })).toBe(false)
+    expect(await access.admitObservedCall(peer, { ...request, resources: [ROOM2] }, NEVER)).toBeUndefined()
+    allowed = false
+    expect(admit?.(effect)).toBe(false)
+    allowed = true
+    release()
+    access.registerPolicy('test-guest', policy)
+    expect(admit?.(effect)).toBe(false)
+    const current = await access.admitObservedCall(peer, request, NEVER)
+    expect(current?.(effect)).toBe(true)
+    await peer.dispose()
+    expect(current?.(effect)).toBe(false)
+    expect(await access.admitObservedCall(peer, request, NEVER)).toBeUndefined()
+  })
+
   it('removes a policy with its disposer and with the plugin fiber that registered it', async () => {
     const { ctx, access } = await setup()
     const policy = new GuestPolicy()

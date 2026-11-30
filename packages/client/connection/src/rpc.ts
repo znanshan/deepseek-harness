@@ -159,10 +159,16 @@ export interface ConnectionFetchRoute {
   readonly requestBody: ConnectionRequestBodyMode
   /**
    * Handle one request after the physical carrier has applied its trust and
-   * authentication policy. Only owner Peers reach an exact route; the shared
-   * handler answers 403 for every other principal.
+   * authentication policy. Only owner Peers reach this handler.
    */
   readonly fetch: (request: Request) => Promise<Response>
+  /**
+   * Optional separately authorized non-owner handler. Its owner must validate
+   * the request and authorize actual effects for the authenticated Peer.
+   * Without it the shared handler returns 403. The signal ends on request,
+   * Peer or route disposal.
+   */
+  readonly fetchRestricted?: (request: Request, peer: PeerScope, signal: AbortSignal) => Promise<Response>
 }
 
 /** Host registry for exact Fetch routes that cannot use JSON Remote invocation. */
