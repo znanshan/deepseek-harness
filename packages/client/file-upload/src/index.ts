@@ -59,7 +59,7 @@ class PromptFileBindingGuard implements PromptFileBinding {
 
 /** Host service owning upload storage and receipts keyed by each receiving Agent's exact Session. */
 export class FileUploads extends TypertRemoteService {
-  static inject = ['agents', 'attachments', 'commands', 'connection']
+  static inject = ['agents', 'sessions', 'attachments', 'commands', 'connection']
 
   private readonly stagedFiles = new WeakMap<Session, Map<FileUploadReceiptId, StagedFileUpload>>()
   // Inside a method called through `ctx.fileUploads`, Cordis returns a new proxy
@@ -67,7 +67,7 @@ export class FileUploads extends TypertRemoteService {
   // registered resolver would always be false; a plain object is returned as is.
   private readonly agentResolution: { resolver: AgentResolver | undefined } = { resolver: undefined }
 
-  /** @param ctx - Host context carrying Agent, attachment, command, and Connection services. */
+  /** @param ctx - Host context carrying Agent, Session, attachment, command, and Connection services. */
   constructor(ctx: Context) {
     super(ctx, 'fileUploads')
     // Commands accept staged files only; an image receipt is unknown to them.
@@ -282,7 +282,7 @@ export class FileUploads extends TypertRemoteService {
   }
 
   private assertLiveAgent(agent: Agent): void {
-    if (this.ctx.agents.get(agent.id) !== agent) {
+    if (this.ctx.agents.get(agent.id) !== agent || this.ctx.sessions.get(agent.id) !== agent.session) {
       throw new RemoteError(
         'session/not-found',
         `session "${agent.id}" was disposed before its file upload completed`,

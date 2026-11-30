@@ -576,6 +576,29 @@ describe('Session file uploads', () => {
     await expect(uploading).rejects.toMatchObject({ code: 'session/not-found' })
   })
 
+  it('withholds a receipt when its receiving Session detaches during storage', async () => {
+    const { ctx, uploads, agent, saveFile, detachSession } = await uploadHarness()
+    const saved = Promise.withResolvers<FileAttachmentRef>()
+    saveFile.mockReturnValueOnce(saved.promise)
+    const uploading = uploads.upload(agent, { data: 'AAAA', name: 'late.bin' }, new AbortController().signal)
+    const rejected = expect(uploading).rejects.toMatchObject({ code: 'session/not-found' })
+    await vi.waitFor(() => { expect(saveFile).toHaveBeenCalledOnce() })
+    detachSession()
+    expect(ctx.sessions.get(SESSION)).toBeUndefined()
+    saved.resolve({
+      attachmentId: AttachmentId(`sha256:${'ab'.repeat(32)}`), name: 'late.bin', bytes: 3,
+    })
+    await rejected
+  })
+
+  it('does not store an upload for a detached receiving Session', async () => {
+    const { uploads, agent, saveFile, detachSession } = await uploadHarness()
+    detachSession()
+    await expect(uploads.upload(agent, { data: 'AAAA' }, new AbortController().signal))
+      .rejects.toMatchObject({ code: 'session/not-found' })
+    expect(saveFile).not.toHaveBeenCalled()
+  })
+
   it.each(['encoded', 'stream'] as const)('withholds a %s receipt after cancellation during storage', async (mode) => {
     const { uploads, agent, saveFile, saveFileStream } = await uploadHarness()
     const abort = new AbortController()
