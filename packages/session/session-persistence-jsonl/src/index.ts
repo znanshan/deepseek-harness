@@ -35,7 +35,7 @@ import {
 import { JsonlBackendTracker, JsonlSessionHandle, type StorageHandleState } from './storage.ts'
 import { SessionWriteLease } from './lease.ts'
 import { SESSION_FORMAT_VERSION, SessionId as makeSessionId, SessionLogOffset } from '@deepseek-ai/dsh-session'
-import type { SessionEvent, SessionId, SessionHeader, SessionLogOffset as SessionLogOffsetType } from '@deepseek-ai/dsh-session'
+import type { Session, SessionEvent, SessionId, SessionHeader, SessionLogOffset as SessionLogOffsetType } from '@deepseek-ai/dsh-session'
 import {
   assertNoRetiredHeaderFields, encodeSegment, eventLines, generationLogFilename, generationLogPath, logPath, logSuffix,
   parseGenerationLogFilename, projectDir, scanLog, sessionDir, SessionLogScanner, toHeaderLine,
@@ -494,6 +494,15 @@ class JsonlSessionPersistence extends SessionPersistence {
    */
   flush(): Promise<void> {
     return this.tracker.flushAll()
+  }
+
+  override async confirmRoutedEvent(session: Session, event: SessionEvent, signal?: AbortSignal): Promise<true> {
+    signal?.throwIfAborted()
+    if (this.ctx.get('sessions')?.get(session.id) !== session) throw new Error('event confirmation requires the exact live Session')
+    await this.tracker.confirmRoutedEvent(session, event, signal)
+    signal?.throwIfAborted()
+    if (this.ctx.get('sessions')?.get(session.id) !== session) throw new Error('live Session changed during event confirmation')
+    return true
   }
 
   /**

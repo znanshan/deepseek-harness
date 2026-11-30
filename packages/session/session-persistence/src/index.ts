@@ -7,7 +7,7 @@
  */
 
 import { Context, Service } from '@deepseek-ai/cordis'
-import type { SessionEvent, SessionHeader, SessionId, SessionLogOffset } from '@deepseek-ai/dsh-session'
+import type { Session, SessionEvent, SessionHeader, SessionId, SessionLogOffset } from '@deepseek-ai/dsh-session'
 import type { SessionHandle, SessionAccess } from './handle.ts'
 import type { SessionLocation } from './errors.ts'
 import type { SessionPersistenceRevision } from './revision.ts'
@@ -192,6 +192,19 @@ export abstract class SessionPersistence extends Service {
    *   remaining handles still flush.
    */
   abstract flush(): Promise<void>
+
+  /**
+   * Confirm an already-checkpointed event on the exact live Session's routed
+   * writer. A supporting backend must read back the stored event and verify
+   * physical write ownership around that read, serialized with its mutations.
+   * This is a read-only proof, not a second admission, resume or write barrier.
+   * A later ordinary append need not invalidate a proven immutable prefix.
+   * Return undefined only when this backend does not implement the proof;
+   * a missing route, mismatched event, ownership loss or cancellation rejects.
+   */
+  confirmRoutedEvent(_session: Session, _event: SessionEvent, _signal?: AbortSignal): Promise<true | undefined> {
+    return Promise.resolve(undefined)
+  }
 
   /**
    * Observe one stored session without reading its event log or taking
