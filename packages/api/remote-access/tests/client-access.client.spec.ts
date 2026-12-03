@@ -46,6 +46,7 @@ describe('ClientAccessState', () => {
 
   it('starts from the injected baseline before any stream frame', () => {
     expect(new ClientAccessState({ type: 'baseline', owner: true }).global('session/create').getSnapshot()).toBe(true)
+    expect(new ClientAccessState({ type: 'baseline', owner: true }).global('hint:session/cancel-targeted').getSnapshot()).toBe(false)
     const granted = new ClientAccessState(GRANTED)
     expect(granted.global('session/list').getSnapshot()).toBe(true)
     expect(granted.resource('test-shelf', 's1', 'session/fork').getSnapshot()).toBe(true)

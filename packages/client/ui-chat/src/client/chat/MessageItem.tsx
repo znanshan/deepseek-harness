@@ -331,12 +331,14 @@ export function PendingSubmissionBubble({ submission, loadImage, renderFactorySl
  * bubble without asking for it.
  */
 export const UserMessageNodeView = memo(function UserMessageNodeView({
-  node, renderFactorySlot, loadImage, renderSlotChain, t,
+  node, renderFactorySlot, loadImage, renderSlotChain, cancelMessage, useAccess, t,
 }: ChatNodeViewProps<'user' | 'steering'> & {
   /** Bound by the `user` keyed registration, the only entry that declares the seat. */
   renderSlotChain: PropsRenderSlots<'conversation.chat.user.before'>['renderSlotChain']
 }) {
   const data = node.data
+  const messageId = node.kind === 'user' ? node.data.messageId : undefined
+  const canStop = useAccess?.('hint:session/cancel-targeted') === true
   return (
     <UserStyleBubble
       node={node}
@@ -353,6 +355,8 @@ export const UserMessageNodeView = memo(function UserMessageNodeView({
           text={text}
           time={data.time}
           clock="start"
+          onStop={canStop && messageId !== undefined && cancelMessage !== undefined
+            ? () => cancelMessage(messageId) : undefined}
           className={css.actions}
           t={t}
         />
