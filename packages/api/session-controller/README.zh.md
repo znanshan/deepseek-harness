@@ -153,3 +153,5 @@ Blockquote 作为普通 prompt 文本传递，不携带 quote 元数据。本地
 无。
 
 </details>
+
+带 `messageId` 的取消请求精确指向当前公开 Session 内的原始 Human 消息。必须安装可信的 `session/targeted-cancel` 处理器，并对该消息单独核验实际操作权限。处理器在生效点复核授权。无匹配时请求被拒绝，不回退到整轮取消。

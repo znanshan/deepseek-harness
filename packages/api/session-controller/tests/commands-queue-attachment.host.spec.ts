@@ -389,3 +389,34 @@ describe('Session attachment reads', () => {
     }
   })
 })
+
+it('qualifies the original message again at an installed targeted cancel handler', async () => {
+  const { ctx, controller, agent, cancel } = await commandHarness()
+  try {
+    const original = createUserMessage({ content: [{ type: 'text', text: 'stop this' }], source: { kind: 'user' } })
+    agent.session.append('user/message', original, { surfaceOp: 'append' })
+    const request = { sessionId: agent.id, messageId: original.id }
+    const admit = vi.fn(() => true)
+    expect(() => controller.cancel(request, admit)).toThrow()
+    expect(cancel).not.toHaveBeenCalled()
+    const handler = vi.fn(({ source, message, authorize }: { source: Agent; message: UserMessage; authorize(): boolean }) => {
+      expect(source).toBe(agent)
+      expect(message.id).toBe(original.id)
+      return authorize() ? true : undefined
+    })
+    ctx.on('session/targeted-cancel', handler)
+    admit.mockClear()
+    expect(controller.cancel(request, admit)).toEqual({ accepted: true })
+    expect(admit.mock.calls).toEqual([
+      [{ kind: 'session-targeted-cancel', agent, message: original }],
+      [{ kind: 'session-targeted-cancel', agent, message: original }],
+    ])
+    expect(handler).toHaveBeenCalledOnce()
+    expect(cancel).not.toHaveBeenCalled()
+    admit.mockReset().mockReturnValueOnce(true).mockReturnValue(false)
+    expect(() => controller.cancel(request, admit)).toThrow()
+    expect(cancel).not.toHaveBeenCalled()
+  } finally {
+    await ctx.fiber.dispose()
+  }
+})

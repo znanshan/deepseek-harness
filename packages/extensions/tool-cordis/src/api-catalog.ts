@@ -5544,6 +5544,14 @@ export const EVENT_API: readonly EventApiEntry[] = [
     parameters: [{ name: 'session', description: 'the session whose buffered events must reach durable storage.' }],
   },
   {
+    name: 'session/targeted-cancel',
+    mode: 'bail',
+    signature: '\'session/targeted-cancel\'(payload: { source: Agent; message: UserMessage; authorize(): boolean }): true | undefined',
+    summary: 'Trusted local handler for an explicitly addressed routed cancellation.',
+    description: 'Trusted local handler for an explicitly addressed routed cancellation.',
+    parameters: [{ name: 'payload', description: '.authorize - recheck the same observed effect just before execution.' }],
+  },
+  {
     name: 'settings/document-updated',
     mode: 'emit',
     signature: '\'settings/document-updated\'(ns: SettingsNamespace, revision: number): void',
@@ -8873,7 +8881,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'SessionCancelRequest',
-    declaration: 'export interface SessionCancelRequest {\n    readonly sessionId: SessionId;\n}',
+    declaration: 'export interface SessionCancelRequest {\n    readonly sessionId: SessionId;\n    readonly messageId?: MessageId;\n}',
   },
   {
     name: 'SessionCancelValue',

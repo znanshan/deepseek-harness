@@ -153,3 +153,5 @@ No direct effect; model requests remain owned by the Agent and LLM packages.
 None.
 
 </details>
+
+A cancel request with `messageId` addresses an original Human message in the live public Session. It requires an installed trusted `session/targeted-cancel` handler and a separate observed authorization for that message. The handler rechecks authorization at the operation. Without a match, the request is denied and never falls back to whole-turn cancellation.

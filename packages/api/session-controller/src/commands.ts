@@ -127,6 +127,20 @@ function promptRequestProof(request: SessionPromptRequest): string {
   return 'v1:' + createHash('sha256').update(promptProofInput(request)).digest('hex')
 }
 
+declare module '@deepseek-ai/cordis' {
+  interface Events {
+    /**
+     * Trusted local handler for an explicitly addressed routed cancellation.
+     * @param payload.source - current public Agent holding the original input.
+     * @param payload.message - the exact original non-inherited Human message.
+     * @param payload.authorize - recheck the same observed effect just before execution.
+     * @returns true after a matching operation takes effect.
+     * @mode bail
+     */
+    'session/targeted-cancel'(payload: { source: Agent; message: UserMessage; authorize(): boolean }): true | undefined
+  }
+}
+
 /** Implements Session business commands delegated by the Session Controller Remote service. */
 export class SessionCommandController {
   /** First-insertion facts cached per exact Session; the log remains the recovery source. */
@@ -855,6 +869,7 @@ export class SessionCommandController {
    */
   cancel(request: SessionCancelRequest, admit?: CommandAdmission): SessionCancelValue {
     const agent = this.ctx.agents.get(request.sessionId)
+    if (request.messageId !== undefined) return this.cancelTargeted(agent, request.messageId, admit)
     if (admit !== undefined) {
       if (agent === undefined) return this.commandDenied('session/cancel')
       this.checkCommand(agent, 'session/cancel', admit, { kind: 'session-cancel', agent })
@@ -871,6 +886,33 @@ export class SessionCommandController {
     }
     agent.cancel({ kind: 'user' }, { keepInbox: true })
     return { accepted: true }
+  }
+
+  private cancelTargeted(agent: Agent | undefined, messageId: MessageId, admit?: CommandAdmission): SessionCancelValue {
+    if (agent === undefined || hasApiSessionSubagentOwner(agent.session)) return this.commandDenied('session/cancel')
+    const session = agent.session
+    const sources = session.snapshotEvents(session.inheritedEventCount).filter(event =>
+      event.type === 'user/message' && event.data.id === messageId && event.data.source.kind === 'user')
+    const original = sources[0]
+    if (sources.length !== 1 || original?.type !== 'user/message') return this.commandDenied('session/cancel')
+    const message = original.data
+    const effect = { kind: 'session-targeted-cancel', agent, message }
+    this.checkCommand(agent, 'session/cancel', admit, effect)
+    let authorized = false
+    let open = true
+    const authorize = () => {
+      if (!open || this.ctx.agents.get(agent.id) !== agent || agent.session !== session) return false
+      this.checkCommand(agent, 'session/cancel', admit, effect)
+      authorized = true
+      return true
+    }
+    try {
+      const result = this.ctx.bail('session/targeted-cancel', { source: agent, message, authorize })
+      if (result !== true || !authorized) return this.commandDenied('session/cancel')
+      return { accepted: true }
+    } finally {
+      open = false
+    }
   }
 
   private commandDenied(action: string): never {

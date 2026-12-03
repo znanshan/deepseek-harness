@@ -1459,4 +1459,26 @@ Awaited parallel durability checkpoint: every listener runs and the caller await
 Types: [Scoped](scope.md)
 
 Source: [`packages/core/session/src/index.ts`](../../packages/core/session/src/index.ts)
+
+<a id="sessiontargeted-cancel--bail"></a>
+
+#### `session/targeted-cancel` — bail
+
+Trusted local handler for an explicitly addressed routed cancellation.
+
+```ts cordis-catalog
+/**
+ * Trusted local handler for an explicitly addressed routed cancellation.
+ * @param payload.source - current public Agent holding the original input.
+ * @param payload.message - the exact original non-inherited Human message.
+ * @param payload.authorize - recheck the same observed effect just before execution.
+ * @returns true after a matching operation takes effect.
+ * @mode bail
+ */
+'session/targeted-cancel'(payload: { source: Agent; message: UserMessage; authorize(): boolean }): true | undefined
+```
+
+Types: [Agent](core.md)
+
+Source: [`packages/api/session-controller/src/commands.ts`](../../packages/api/session-controller/src/commands.ts)
 <!-- END GENERATED cordis-surface -->
