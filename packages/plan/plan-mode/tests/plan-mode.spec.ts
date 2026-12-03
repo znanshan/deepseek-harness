@@ -1044,7 +1044,7 @@ describe('exit_plan_mode', () => {
     const { ctx, agent } = await setupWithReview({ selected: ['Approve', 'Keep planning'] })
     const result = await callExit(ctx, agent)
     expect(result.isError).toBe(true)
-    expect(result.content).toEqual([{ type: 'text', text: 'Error: The user chose to keep planning; revise the plan and present it again.' }])
+    expect(result.error).toMatchObject({ info: { code: 'BAD_ANSWER' } })
     expect(foldPlanMode(agent.session.snapshotEvents())).toBe(true)
   })
 
@@ -1066,16 +1066,17 @@ describe('exit_plan_mode', () => {
     })
     const result = await callExit(ctx, agent)
     expect(result.isError).toBe(true)
-    expect(result.content).toEqual([{ type: 'text', text: 'Error: The user chose to keep planning; revise the plan and present it again.' }])
+    expect(result.error).toMatchObject({ info: { code: 'BAD_ANSWER' } })
     expect(foldPlanMode(agent.session.snapshotEvents())).toBe(true)
   })
 
-  it('a missing answer item reads as keep-planning', async () => {
+  it('a missing answer item is rejected without leaving plan mode', async () => {
     const { ctx, agent } = await setupWithReview()
     registerQuestionAnswerer(ctx, { ask: () => Promise.resolve({ answers: [] }) })
     const result = await callExit(ctx, agent)
     expect(result.isError).toBe(true)
-    expect(result.content).toEqual([{ type: 'text', text: 'Error: The user chose to keep planning; revise the plan and present it again.' }])
+    expect(result.error).toMatchObject({ info: { code: 'BAD_ANSWER' } })
+    expect(foldPlanMode(agent.session.snapshotEvents())).toBe(true)
   })
 
   it('declares the plan-review presentation intent naming its approve option', async () => {

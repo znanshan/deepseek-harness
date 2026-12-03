@@ -98,7 +98,7 @@ interface AskUserQuestionRequest extends AskUserQuestionRequestEvent {}
 
 ## Answer
 
-Providers return one answer item per question id. `selected` contains selected option labels, and `custom` carries a free-form "Other" answer when the user typed one. For a single-select question, `custom` overrides the selected choice and `selected` is empty. For a multi-select question, `custom` may supplement the labels in `selected`. A UI may also use an item with empty `selected` and no `custom` to preserve a skipped question in an otherwise completed batch.
+Providers return one answer item per question id. `selected` contains selected option labels, and `custom` carries a free-form "Other" answer when the user typed one. For an ordinary single-select question, `custom` overrides the selected choice and `selected` is empty. For a multi-select question, `custom` may supplement the labels in `selected`. A UI may also use an item with empty `selected` and no `custom` to preserve a skipped question in an otherwise completed batch. See the [service answer validation](../../packages/interaction/user-questions/README.md#service-userquestionservice-ctx-key-userquestions) for plan feedback, fixed approvals, and invalid batches.
 
 ```ts type-equiv
 /** Answer to one question. */
