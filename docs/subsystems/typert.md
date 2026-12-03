@@ -535,7 +535,7 @@ registerPolicy<K extends Exclude<keyof PrincipalMap, 'owner'>>(kind: K, policy: 
 invalidate(principal?: Principal): void
 
 /**
- * Gateway-only: decide one request whose resources the Gateway resolved.
+ * Decide one validated Gateway request, or a concrete effect its trusted Host owner resolved.
  * The owner is allowed, and so is `remoteAccess/follow`: every Peer reads
  * its own snapshot. Otherwise the action is allowed only when, on every
  * listed resource, some binding of the principal's policy names that
@@ -551,6 +551,47 @@ invalidate(principal?: Principal): void
  *   throws `remote-access/denied` for a denied call and drops a denied event.
  */
 decide(request: RemoteAccessRequest<Principal>): RemoteAccessDecision
+
+/**
+ * Qualify a concrete call before lookup. Neither qualification nor an
+ * asynchronous wait can transfer or add the underlying grant.
+ * @param request - validated original call and resolved resources.
+ * @param signal - invocation cancellation.
+ * @returns current admission decision.
+ */
+async admitCall(request: RemoteAccessRequest<Principal>, signal: AbortSignal): Promise<RemoteAccessDecision>
+
+/**
+ * Bind an optional effect qualification to the invocation and exact resource.
+ * The native owner must present its actual cut, not the earlier preflight.
+ * @param resource - concrete resource whose effect is being performed.
+ * @param args - validated request arguments from the owning method.
+ * @param signal - invocation cancellation.
+ * @returns a synchronous check, or undefined for ordinary unqualified callers.
+ */
+bindObservedAdmission( resource: RemoteAccessResource, args: Readonly<Record<string, unknown>>, signal: AbortSignal, ): ((effect: unknown) => boolean) | undefined
+
+/**
+ * Admit a validated concrete call owned outside Gateway. The trusted Host
+ * supplies the authenticated Peer, not a principal decoded from the body.
+ * Both qualifications must exist; the returned check is bound to the
+ * current policy generation and must approve each actual effect.
+ * @param peer - authenticated non-owner Peer.
+ * @param call - owner-validated action, exact resources and arguments.
+ * @param signal - request cancellation.
+ * @returns the effect check, or undefined on refusal.
+ */
+async admitObservedCall( peer: PeerScope, call: Omit<RemoteAccessRequest<Principal>, 'principal'>, signal: AbortSignal, ): Promise<((effect: unknown) => boolean) | undefined>
+
+/**
+ * Qualify one concrete item of a global collection; a global grant alone
+ * never implies disclosure of the item's resource.
+ * @param resource - identity of the item.
+ * @param args - validated collection request.
+ * @param signal - collection cancellation.
+ * @returns whether this item may be disclosed now.
+ */
+async admitItem(resource: RemoteAccessResource, args: Readonly<Record<string, unknown>>, signal: AbortSignal): Promise<boolean>
 
 /**
  * Filter items inside a Remote method. The invocation is read from the

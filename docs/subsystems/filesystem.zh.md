@@ -530,6 +530,20 @@ abstract readBytes(target: FsTarget, signal: AbortSignal | undefined, maxBytes: 
 abstract readByteRange(target: FsTarget, range: { offset: number; length: number }, signal?: AbortSignal): Promise<Uint8Array>
 
 /**
+ * Read from the same regular file object admitted under an explicit trusted root.
+ * The caller supplies the root and a synchronous trusted object decision.
+ * Providers without physical-object admission MUST reject, never fall back to path I/O.
+ * Metadata versions from this read are not mutation guards.
+ * @param root - deployment-authorized resolved directory, never a wire-supplied root.
+ * @param target - resolved candidate file.
+ * @param request - whole, range, or metadata-only bounded request.
+ * @param admit - trusted synchronous actual-object decision.
+ * @param signal - cancellation.
+ * @returns admitted metadata and bounded bytes.
+ */
+async readAdmittedFile( root: FsTarget, target: FsTarget, request: FsAdmittedRead, admit: (opened: FsOpenedFile) => boolean, signal?: AbortSignal, ): Promise<{ info: FsInfo; data: Uint8Array }>
+
+/**
  * List direct children of a directory in stable name order. Returns resolved
  * child targets plus cheap metadata only; never reads file contents.
  * @param target - the resolved directory target.

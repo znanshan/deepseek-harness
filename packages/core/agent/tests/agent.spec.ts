@@ -273,7 +273,7 @@ describe('agentEvents()', () => {
       heard.push({ agent: subject, turn, signal: receivedSignal })
     })
 
-    await agentEvents(ctx, agent).serial('agent/turn-stopping', { turn: 3, signal })
+    await agentEvents(ctx, agent).serial('agent/turn-stopping', { turn: 3, signal, continueWith: () => {} })
 
     expect(heard).toEqual([{ agent, turn: 3, signal }])
   })

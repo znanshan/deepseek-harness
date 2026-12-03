@@ -632,7 +632,7 @@ async resolve(id?: string): Promise<AgentPreset>
  * @param agentPreset Preset identity.
  * @returns The declared composition beside its published metadata.
  */
-@Remote('read') readDocument(agentPreset: string): Promise<AgentPresetDocument>
+@Remote({ name: 'read', resources: { agentPreset: id => id } }) readDocument(agentPreset: string): Promise<AgentPresetDocument>
 
 /** Bind an unpublished Agent to the current preset revision.
  * @param ctx Agent context from its setup callback.
@@ -675,7 +675,16 @@ async recompose(ctx: Context, id: string): Promise<AgentPreset>
  * @param agentPreset Requested identity.
  * @returns Committed preset identity.
  */
-@Remote('select') async select(agent: Agent, agentPreset: string): Promise<string>
+@Remote({ name: 'select', resources: { agentPreset: (_agent, id) => id } }) async select(agent: Agent, agentPreset: string): Promise<string>
+
+/**
+ * Select a blank Agent's preset as part of a trusted compound Host command.
+ * @param agent - target Agent.
+ * @param agentPreset - destination preset.
+ * @param admit - synchronous Host authorization, rechecked in the serialized switch and before the actual rebind.
+ * @returns committed identity.
+ */
+async selectWithAdmission(agent: Agent, agentPreset: string, admit: () => void): Promise<string>
 
 /** Read current registrations for cold transcript presentation.
  * @param id Preset identity or the default.
@@ -1125,10 +1134,10 @@ The turn is about to close: the model owes no response (no live tool calls, no f
  * Scope-filtered dispatch (`@deepseek-ai/dsh-scope`): agent-scoped listeners receive only that agent.
  * @mode serial
  */
-'agent/turn-stopping'(this: Scoped<Agent>, payload: { agent: Agent; turn: number; signal: AbortSignal }): Promise<void> | void
+'agent/turn-stopping'(this: Scoped<Agent>, payload: { agent: Agent; turn: number; signal: AbortSignal /** Supply input to the next step of this turn only, while the event remains open. */ continueWith(message: UserMessage): void }): Promise<void> | void
 ```
 
-Types: [Scoped](scope.zh.md)
+Types: [Scoped](scope.zh.md) · [UserMessage](session.zh.md)
 
 Source: [`packages/core/agent/src/runtime-types.ts`](../../packages/core/agent/src/runtime-types.ts)
 

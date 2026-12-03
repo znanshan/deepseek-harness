@@ -908,8 +908,8 @@ resolveAgent(sessionId: SessionId): Promise<ApiSessionAgentResult>
 
 /**
  * Search visible Session content without resuming an Agent. A non-owner
- * receives only the hits whose Session `allows()` admits; `hasMore`
- * describes the bounded result before that filtering.
+ * searches only the admitted Session corpus; result bounds and `hasMore`
+ * describe the admitted results.
  * @param request - literal message-content query.
  * @param signal - cancellation for list and search reads.
  * @returns authorized bounded Session search results.
@@ -921,7 +921,7 @@ resolveAgent(sessionId: SessionId): Promise<ApiSessionAgentResult>
  * @param request - optional blank Session to reuse, location, and Agent preset.
  * @returns the created or reused Session identity and its preset when configured.
  */
-@Remote('create') create(request: SessionCreateRequest): Promise<SessionCreateValue>
+@Remote('create') async create(request: SessionCreateRequest): Promise<SessionCreateValue>
 
 /**
  * Select one Session-local model after explicitly resuming the Session; save the default in the background.
@@ -997,11 +997,11 @@ workspaceDesktop(): { name: string; available: boolean; fileManager: 'finder' | 
 @Remote('prompt') async prompt(request: SessionPromptRequest | SessionPromptReconcileRequest, signal: AbortSignal): Promise<SessionPromptValue>
 
 /**
- * Read one image from the attachment store after gateway authorization.
- * @param request - image reference and gateway permission scope; Session existence is not checked.
+ * Read one image after gateway authorization and, for a non-owner, exact Session occurrence admission.
+ * @param request - image reference and Session resource scope.
  * @returns the durable attachment reference and base64-encoded bytes.
  */
-@Remote('attachment') attachment(request: SessionAttachmentRequest): Promise<SessionAttachmentValue>
+@Remote('attachment') async attachment(request: SessionAttachmentRequest): Promise<SessionAttachmentValue>
 
 /**
  * Mutate one still-pending queue occurrence, resuming a cold Agent first.

@@ -201,6 +201,10 @@ export abstract class SessionPersistence extends Service {
    * A later ordinary append need not invalidate a proven immutable prefix.
    * Return undefined only when this backend does not implement the proof;
    * a missing route, mismatched event, ownership loss or cancellation rejects.
+   * @param _session - exact live Session owning the routed writer.
+   * @param _event - previously checkpointed event to read back.
+   * @param _signal - cancellation for the read-back proof.
+   * @returns true when verified, or undefined for an unsupported backend.
    */
   confirmRoutedEvent(_session: Session, _event: SessionEvent, _signal?: AbortSignal): Promise<true | undefined> {
     return Promise.resolve(undefined)

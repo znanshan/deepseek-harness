@@ -1561,3 +1561,33 @@ describe('disposal and cancellation during pre-step assembly', () => {
     expect(adapter.requests).toHaveLength(0)
   })
 })
+
+it.each([false, true])('keeps stopping continuation inside the live turn (abort %s)', async (abort) => {
+  const adapter = new MockAdapter([textResponse('first'), textResponse('next'), textResponse('last')])
+  const ctx = await harness(adapter)
+  try {
+    const agent = await ctx.agentLoop.create(SessionId('turn-local-input'), { provider: 'mock', model: 'mock' })
+    const input = createUserMessage({ content: [{ type: 'text', text: 'turn-local reminder' }], source: { kind: 'user' } })
+    let closed: ((message: typeof input) => void) | undefined
+    ctx.on('agent/turn-stopping', ({ agent: subject, turn, continueWith }) => {
+      if (subject !== agent || turn !== 1 || closed) return
+      closed = continueWith
+      continueWith(input)
+      if (abort) agent.cancel({ kind: 'user' }, { keepInbox: true })
+    })
+    send(agent, 'first prompt')
+    await agent.whenIdle()
+    expect(closed).toBeTypeOf('function')
+    expect(() => closed!(input)).toThrow()
+    expect(agent.inbox.nextStep).toHaveLength(0)
+    send(agent, 'second prompt')
+    await agent.whenIdle()
+    const events = agent.session.snapshotEvents()
+    expect(events.some(event => event.type === 'agent/inbox/spliced' && event.data.inserted.some(message => message.id === input.id))).toBe(false)
+    expect(events.filter(event => event.type === 'user/message' && event.data.id === input.id)).toHaveLength(abort ? 0 : 1)
+    expect(events.filter(event => event.type === 'turn/start')).toHaveLength(2)
+    expect(adapter.requests).toHaveLength(abort ? 2 : 3)
+  } finally {
+    await ctx.fiber.dispose()
+  }
+})

@@ -353,12 +353,13 @@ async uploadStream(request: { readonly sessionId: SessionId readonly data: Async
 async uploadImageStream(request: { readonly sessionId: SessionId readonly data: AsyncIterable<Uint8Array> readonly mediaType: string readonly signal?: AbortSignal readonly name?: string }): Promise<ImageUploadValue>
 
 /**
- * Resolve one staged receipt for the receiving Agent's exact Session.
+ * Resolve one staged receipt for the receiving Agent's exact Session and issuing principal.
  * @param agent - receiving Agent.
  * @param receiptId - opaque receipt minted for one completed upload.
+ * @param principal - trusted non-owner caller; absent for the owner.
  * @returns the staged file or image, or `undefined` for an unknown or foreign receipt.
  */
-resolve(agent: Agent, receiptId: FileUploadReceiptId): StagedAttachment | undefined
+resolve(agent: Agent, receiptId: FileUploadReceiptId, principal?: Principal): StagedAttachment | undefined
 
 /**
  * Bind receipts while one prompt enters an Agent inbox.
@@ -366,19 +367,21 @@ resolve(agent: Agent, receiptId: FileUploadReceiptId): StagedAttachment | undefi
  * @param agent - receiving Agent.
  * @param receiptIds - distinct staged receipts referenced by the prompt.
  * @param requestId - prompt identity later observed in queue or history.
+ * @param principal - trusted non-owner caller; absent for the owner.
  * @returns binding kept after commit until queue or history observation retires its receipts.
  */
-bindPrompt( agent: Agent, receiptIds: readonly FileUploadReceiptId[], requestId: string, ): PromptFileBinding
+bindPrompt( agent: Agent, receiptIds: readonly FileUploadReceiptId[], requestId: string, principal?: Principal, ): PromptFileBinding
 
 /**
  * Retire every receipt accepted by one removed queue occurrence.
  * @param agent - receiving Agent.
  * @param requestId - prompt identity carried by the queue occurrence.
+ * @param principal - trusted principal recorded on the occurrence; absent for the owner.
  */
-retirePrompt(agent: Agent, requestId: string): void
+retirePrompt(agent: Agent, requestId: string, principal?: Principal): void
 ```
 
-Types: [Agent](core.md) · [SessionId](core.md)
+Types: [Agent](core.md) · [Principal](typert.md) · [SessionId](core.md)
 
 Source: [`packages/client/file-upload/src/index.ts`](../../packages/client/file-upload/src/index.ts)
 <!-- END GENERATED cordis-surface -->

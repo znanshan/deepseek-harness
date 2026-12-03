@@ -204,7 +204,7 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'Current metadata, including failure when activation failed.',
       },
       {
-        signature: '@Remote(\'read\') readDocument(agentPreset: string): Promise<AgentPresetDocument>',
+        signature: '@Remote({ name: \'read\', resources: { agentPreset: id => id } }) readDocument(agentPreset: string): Promise<AgentPresetDocument>',
         description: 'Read one declaration\'s child plugin list as YAML, for viewing only.',
         parameters: [{ name: 'agentPreset', description: 'Preset identity.' }],
         returns: 'The declared composition beside its published metadata.',
@@ -240,10 +240,16 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'The bound identity.',
       },
       {
-        signature: '@Remote(\'select\') async select(agent: Agent, agentPreset: string): Promise<string>',
+        signature: '@Remote({ name: \'select\', resources: { agentPreset: (_agent, id) => id } }) async select(agent: Agent, agentPreset: string): Promise<string>',
         description: 'Select a preset before a session starts its first turn. A Session whose log records the preset and whose Agent runs its current revision keeps its composition; nothing is logged or announced.',
         parameters: [{ name: 'agent', description: 'Target Agent.' }, { name: 'agentPreset', description: 'Requested identity.' }],
         returns: 'Committed preset identity.',
+      },
+      {
+        signature: 'async selectWithAdmission(agent: Agent, agentPreset: string, admit: () => void): Promise<string>',
+        description: 'Select a blank Agent\'s preset as part of a trusted compound Host command.',
+        parameters: [{ name: 'agent', description: 'target Agent.' }, { name: 'agentPreset', description: 'destination preset.' }, { name: 'admit', description: 'synchronous Host authorization, rechecked in the serialized switch and before the actual rebind.' }],
+        returns: 'committed identity.',
       },
       {
         signature: 'async acquireScope(id?: string): Promise<{ key: ScopeKey } & AsyncDisposable>',
@@ -1199,21 +1205,21 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'the staged receipt and durable normalized image reference.',
       },
       {
-        signature: 'resolve(agent: Agent, receiptId: FileUploadReceiptId): StagedAttachment | undefined',
-        description: 'Resolve one staged receipt for the receiving Agent\'s exact Session.',
-        parameters: [{ name: 'agent', description: 'receiving Agent.' }, { name: 'receiptId', description: 'opaque receipt minted for one completed upload.' }],
+        signature: 'resolve(agent: Agent, receiptId: FileUploadReceiptId, principal?: Principal): StagedAttachment | undefined',
+        description: 'Resolve one staged receipt for the receiving Agent\'s exact Session and issuing principal.',
+        parameters: [{ name: 'agent', description: 'receiving Agent.' }, { name: 'receiptId', description: 'opaque receipt minted for one completed upload.' }, { name: 'principal', description: 'trusted non-owner caller; absent for the owner.' }],
         returns: 'the staged file or image, or `undefined` for an unknown or foreign receipt.',
       },
       {
-        signature: 'bindPrompt( agent: Agent, receiptIds: readonly FileUploadReceiptId[], requestId: string, ): PromptFileBinding',
+        signature: 'bindPrompt( agent: Agent, receiptIds: readonly FileUploadReceiptId[], requestId: string, principal?: Principal, ): PromptFileBinding',
         description: 'Bind receipts while one prompt enters an Agent inbox. Disposal restores every prior binding unless the caller commits successful delivery.',
-        parameters: [{ name: 'agent', description: 'receiving Agent.' }, { name: 'receiptIds', description: 'distinct staged receipts referenced by the prompt.' }, { name: 'requestId', description: 'prompt identity later observed in queue or history.' }],
+        parameters: [{ name: 'agent', description: 'receiving Agent.' }, { name: 'receiptIds', description: 'distinct staged receipts referenced by the prompt.' }, { name: 'requestId', description: 'prompt identity later observed in queue or history.' }, { name: 'principal', description: 'trusted non-owner caller; absent for the owner.' }],
         returns: 'binding kept after commit until queue or history observation retires its receipts.',
       },
       {
-        signature: 'retirePrompt(agent: Agent, requestId: string): void',
+        signature: 'retirePrompt(agent: Agent, requestId: string, principal?: Principal): void',
         description: 'Retire every receipt accepted by one removed queue occurrence.',
-        parameters: [{ name: 'agent', description: 'receiving Agent.' }, { name: 'requestId', description: 'prompt identity carried by the queue occurrence.' }],
+        parameters: [{ name: 'agent', description: 'receiving Agent.' }, { name: 'requestId', description: 'prompt identity carried by the queue occurrence.' }, { name: 'principal', description: 'trusted principal recorded on the occurrence; absent for the owner.' }],
       },
     ],
   },
@@ -1723,6 +1729,12 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         description: 'Read one byte window of the regular file as raw bytes with no decoding or binary rejection: the bytes at `[offset, offset + length)`, shorter when the file ends inside the window and empty when `offset` lies at or past its end. The window is the bound here, not the file: a backend transfers at most `length` bytes of content beyond the prefix it skips to reach `offset` and never buffers the whole file, so the caller\'s cap on `length` is the guard against unbounded buffering.',
         parameters: [{ name: 'target', description: 'the resolved target to read.' }, { name: 'range', description: '`offset`, the 0-based first byte, and `length`, the largest byte count; both non-negative integers.' }, { name: 'signal', description: 'aborts the read.' }],
         returns: 'the window\'s bytes, at most `length` long.',
+      },
+      {
+        signature: 'async readAdmittedFile( root: FsTarget, target: FsTarget, request: FsAdmittedRead, admit: (opened: FsOpenedFile) => boolean, signal?: AbortSignal, ): Promise<{ info: FsInfo; data: Uint8Array }>',
+        description: 'Read from the same regular file object admitted under an explicit trusted root. The caller supplies the root and a synchronous trusted object decision. Providers without physical-object admission MUST reject, never fall back to path I/O. Metadata versions from this read are not mutation guards.',
+        parameters: [{ name: 'root', description: 'deployment-authorized resolved directory, never a wire-supplied root.' }, { name: 'target', description: 'resolved candidate file.' }, { name: 'request', description: 'whole, range, or metadata-only bounded request.' }, { name: 'admit', description: 'trusted synchronous actual-object decision.' }, { name: 'signal', description: 'cancellation.' }],
+        returns: 'admitted metadata and bounded bytes.',
       },
       {
         signature: 'abstract listDir(target: FsTarget, signal?: AbortSignal): Promise<FsDirEntry[]>',
@@ -2655,6 +2667,11 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
     description: 'Current profile facts; scheduling and mutation belong to their callers.',
     methods: [
       {
+        signature: 'readonly carrierPrincipal?: Principal',
+        description: 'Installation-fixed non-owner identity for signed browser and API carriers.',
+        parameters: [],
+      },
+      {
         signature: 'readonly packageManager?: ProfilePnpmInvocation',
         description: 'Packaged applications supply their bundled runtime instead of a PATH executable.',
         parameters: [],
@@ -2732,9 +2749,33 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
       },
       {
         signature: 'decide(request: RemoteAccessRequest<Principal>): RemoteAccessDecision',
-        description: 'Gateway-only: decide one request whose resources the Gateway resolved. The owner is allowed, and so is `remoteAccess/follow`: every Peer reads its own snapshot. Otherwise the action is allowed only when, on every listed resource, some binding of the principal\'s policy names that resource, has a role listing the action, and has no condition or a condition that allows. `bindings()` is called once per decision.',
+        description: 'Decide one validated Gateway request, or a concrete effect its trusted Host owner resolved. The owner is allowed, and so is `remoteAccess/follow`: every Peer reads its own snapshot. Otherwise the action is allowed only when, on every listed resource, some binding of the principal\'s policy names that resource, has a role listing the action, and has no condition or a condition that allows. `bindings()` is called once per decision.',
         parameters: [{ name: 'request', description: 'the caller or recipient, the action, the resources it touches, and a call\'s arguments.' }],
         returns: '`allow`; or `deny` with `no-allow` when the principal kind has no policy, the first refusing condition\'s reason on the first resource no binding allows, else `explain()`\'s reason, else `no-allow`; `policy-failed` when `bindings()`, a condition, or `explain()` throws, logged once per policy until the next `invalidate()`. The Gateway throws `remote-access/denied` for a denied call and drops a denied event.',
+      },
+      {
+        signature: 'async admitCall(request: RemoteAccessRequest<Principal>, signal: AbortSignal): Promise<RemoteAccessDecision>',
+        description: 'Qualify a concrete call before lookup. Neither qualification nor an asynchronous wait can transfer or add the underlying grant.',
+        parameters: [{ name: 'request', description: 'validated original call and resolved resources.' }, { name: 'signal', description: 'invocation cancellation.' }],
+        returns: 'current admission decision.',
+      },
+      {
+        signature: 'bindObservedAdmission( resource: RemoteAccessResource, args: Readonly<Record<string, unknown>>, signal: AbortSignal, ): ((effect: unknown) => boolean) | undefined',
+        description: 'Bind an optional effect qualification to the invocation and exact resource. The native owner must present its actual cut, not the earlier preflight.',
+        parameters: [{ name: 'resource', description: 'concrete resource whose effect is being performed.' }, { name: 'args', description: 'validated request arguments from the owning method.' }, { name: 'signal', description: 'invocation cancellation.' }],
+        returns: 'a synchronous check, or undefined for ordinary unqualified callers.',
+      },
+      {
+        signature: 'async admitObservedCall( peer: PeerScope, call: Omit<RemoteAccessRequest<Principal>, \'principal\'>, signal: AbortSignal, ): Promise<((effect: unknown) => boolean) | undefined>',
+        description: 'Admit a validated concrete call owned outside Gateway. The trusted Host supplies the authenticated Peer, not a principal decoded from the body. Both qualifications must exist; the returned check is bound to the current policy generation and must approve each actual effect.',
+        parameters: [{ name: 'peer', description: 'authenticated non-owner Peer.' }, { name: 'call', description: 'owner-validated action, exact resources and arguments.' }, { name: 'signal', description: 'request cancellation.' }],
+        returns: 'the effect check, or undefined on refusal.',
+      },
+      {
+        signature: 'async admitItem(resource: RemoteAccessResource, args: Readonly<Record<string, unknown>>, signal: AbortSignal): Promise<boolean>',
+        description: 'Qualify one concrete item of a global collection; a global grant alone never implies disclosure of the item\'s resource.',
+        parameters: [{ name: 'resource', description: 'identity of the item.' }, { name: 'args', description: 'validated collection request.' }, { name: 'signal', description: 'collection cancellation.' }],
+        returns: 'whether this item may be disclosed now.',
       },
       {
         signature: 'allows(resource: RemoteAccessResource): boolean',
@@ -2915,12 +2956,12 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
       },
       {
         signature: '@Remote(\'search\') async search(request: SessionSearchRequest, signal: AbortSignal): Promise<SessionSearchValue>',
-        description: 'Search visible Session content without resuming an Agent. A non-owner receives only the hits whose Session `allows()` admits; `hasMore` describes the bounded result before that filtering.',
+        description: 'Search visible Session content without resuming an Agent. A non-owner searches only the admitted Session corpus; result bounds and `hasMore` describe the admitted results.',
         parameters: [{ name: 'request', description: 'literal message-content query.' }, { name: 'signal', description: 'cancellation for list and search reads.' }],
         returns: 'authorized bounded Session search results.',
       },
       {
-        signature: '@Remote(\'create\') create(request: SessionCreateRequest): Promise<SessionCreateValue>',
+        signature: '@Remote(\'create\') async create(request: SessionCreateRequest): Promise<SessionCreateValue>',
         description: 'Create one ordinary Session for a new conversation, reusing the named blank Session while it is reusable.',
         parameters: [{ name: 'request', description: 'optional blank Session to reuse, location, and Agent preset.' }],
         returns: 'the created or reused Session identity and its preset when configured.',
@@ -2982,15 +3023,15 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'the new Session identity.',
       },
       {
-        signature: '@Remote(\'prompt\') async prompt(request: SessionPromptRequest, signal: AbortSignal): Promise<SessionPromptValue>',
+        signature: '@Remote(\'prompt\') async prompt(request: SessionPromptRequest | SessionPromptReconcileRequest, signal: AbortSignal): Promise<SessionPromptValue>',
         description: 'Admit one prompt after explicitly resuming its Session.',
         parameters: [{ name: 'request', description: 'Session identity, prompt content, source metadata, and delivery mode.' }, { name: 'signal', description: 'caller cancellation before prompt admission begins.' }],
         returns: 'acknowledgement that the Agent accepted the prompt.',
       },
       {
-        signature: '@Remote(\'attachment\') attachment(request: SessionAttachmentRequest): Promise<SessionAttachmentValue>',
-        description: 'Read one image from the attachment store after gateway authorization.',
-        parameters: [{ name: 'request', description: 'image reference and gateway permission scope; Session existence is not checked.' }],
+        signature: '@Remote(\'attachment\') async attachment(request: SessionAttachmentRequest): Promise<SessionAttachmentValue>',
+        description: 'Read one image after gateway authorization and, for a non-owner, exact Session occurrence admission.',
+        parameters: [{ name: 'request', description: 'image reference and Session resource scope.' }],
         returns: 'the durable attachment reference and base64-encoded bytes.',
       },
       {
@@ -3130,6 +3171,12 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         parameters: [],
         returns: 'resolution once every write handle active at the call has flushed.',
         throws: ['{AggregateError} naming each session whose flush failed; the remaining handles still flush.'],
+      },
+      {
+        signature: 'confirmRoutedEvent(_session: Session, _event: SessionEvent, _signal?: AbortSignal): Promise<true | undefined>',
+        description: 'Confirm an already-checkpointed event on the exact live Session\'s routed writer. A supporting backend must read back the stored event and verify physical write ownership around that read, serialized with its mutations. This is a read-only proof, not a second admission, resume or write barrier. A later ordinary append need not invalidate a proven immutable prefix. Return undefined only when this backend does not implement the proof; a missing route, mismatched event, ownership loss or cancellation rejects.',
+        parameters: [{ name: '_session', description: 'exact live Session owning the routed writer.' }, { name: '_event', description: 'previously checkpointed event to read back.' }, { name: '_signal', description: 'cancellation for the read-back proof.' }],
+        returns: 'true when verified, or undefined for an unsupported backend.',
       },
       {
         signature: 'abstract stat(id: SessionId, options?: SessionPersistenceStatOptions): Promise<SessionPersistenceSnapshot | undefined>',
@@ -5075,7 +5122,7 @@ export const EVENT_API: readonly EventApiEntry[] = [
   {
     name: 'agent/turn-stopping',
     mode: 'serial',
-    signature: '\'agent/turn-stopping\'(this: Scoped<Agent>, payload: { agent: Agent; turn: number; signal: AbortSignal }): Promise<void> | void',
+    signature: '\'agent/turn-stopping\'(this: Scoped<Agent>, payload: { agent: Agent; turn: number; signal: AbortSignal /** Supply input to the next step of this turn only, while the event remains open. */ continueWith(message: UserMessage): void }): Promise<void> | void',
     summary: 'The turn is about to close: the model owes no response (no live tool calls, no fresh steering).',
     description: 'The turn is about to close: the model owes no response (no live tool calls, no fresh steering). Awaited before the boundary commits — a listener that objects steers (`agent.steer(...)`) and the machine re-reads its inbox: fresh steering runs another step, none closes the turn. Data decides, so listener order cannot change the outcome. The inverse control (stop a tool loop early) is data too: a tool result carrying `concludesTurn` ends the turn at its step. The conclusion never short-circuits already-submitted next-step work: same-step `additionalContexts` or racing steering still runs, and the turn closes only when that inbox drains.',
     parameters: [{ name: 'payload', description: '.signal - the current turn\'s explicit abort signal. Scope-filtered dispatch (`@deepseek-ai/dsh-scope`): agent-scoped listeners receive only that agent.' }],
@@ -5850,7 +5897,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'AgentOptions',
-    declaration: 'export interface AgentOptions {\n    provider?: string;\n    model?: string;\n    reasoningEffort?: ReasoningEffortId | undefined;\n    maxTokens?: number;\n}',
+    declaration: 'export interface AgentOptions {\n    provider?: string;\n    model?: string;\n    reasoningEffort?: ReasoningEffortId | undefined;\n    maxTokens?: number;\n    reserveInitialSystemHead?: boolean;\n}',
   },
   {
     name: 'AgentPresetComposition',
@@ -6218,7 +6265,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'CommandFileReceiptResolver',
-    declaration: 'export type CommandFileReceiptResolver = (agent: Agent, receiptId: string) => FileAttachmentRef | undefined;',
+    declaration: 'export type CommandFileReceiptResolver = (agent: Agent, receiptId: string, principal?: Principal) => FileAttachmentRef | undefined;',
   },
   {
     name: 'CommandId',
@@ -6306,7 +6353,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'ConnectionFetchRoute',
-    declaration: 'export interface ConnectionFetchRoute {\n    readonly path: string;\n    readonly methods: readonly ConnectionFetchMethod[];\n    readonly requestBody: ConnectionRequestBodyMode;\n    readonly fetch: (request: Request) => Promise<Response>;\n}',
+    declaration: 'export interface ConnectionFetchRoute {\n    readonly path: string;\n    readonly methods: readonly ConnectionFetchMethod[];\n    readonly requestBody: ConnectionRequestBodyMode;\n    readonly fetch: (request: Request) => Promise<Response>;\n    readonly fetchRestricted?: (request: Request, peer: PeerScope, signal: AbortSignal) => Promise<Response>;\n}',
   },
   {
     name: 'ConnectionIndexRequest',
@@ -6993,6 +7040,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export type ForgeWorktreeWaiting = \'creation\' | \'restoration\';',
   },
   {
+    name: 'FsAdmittedRead',
+    declaration: 'export type FsAdmittedRead = {\n    kind: \'whole\';\n    maxBytes: number;\n} | {\n    kind: \'range\';\n    offset: number;\n    length: number;\n} | {\n    kind: \'stat\';\n};',
+  },
+  {
     name: 'FsDeleteOutcome',
     declaration: 'export interface FsDeleteOutcome {\n    before: string | null;\n}',
   },
@@ -7027,6 +7078,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'FsObservation',
     declaration: 'export type FsObservation = {\n    readonly kind: \'present\';\n    readonly version: FsVersion;\n} | {\n    readonly kind: \'absent\';\n};',
+  },
+  {
+    name: 'FsOpenedFile',
+    declaration: 'export interface FsOpenedFile {\n    readonly root: FsTarget;\n    readonly target: FsTarget;\n    readonly rootIdentity: string;\n    readonly fileIdentity: string;\n    readonly info: Readonly<FsInfo>;\n}',
   },
   {
     name: 'FsPathInfo',
@@ -8418,7 +8473,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'RemoteAccessPolicy',
-    declaration: 'export interface RemoteAccessPolicy<P extends Principal> {\n    bindings(principal: P): readonly RemoteAccessBinding[];\n    explain?(request: RemoteAccessRequest<P>): string | undefined;\n}',
+    declaration: 'export interface RemoteAccessPolicy<P extends Principal> {\n    bindings(principal: P): readonly RemoteAccessBinding[];\n    qualifyCall?(request: RemoteAccessRequest<P>, signal: AbortSignal): Promise<RemoteAccessDecision>;\n    qualifyObserved?(request: RemoteAccessRequest<P>, effect: unknown): RemoteAccessDecision;\n    explain?(request: RemoteAccessRequest<P>): string | undefined;\n}',
   },
   {
     name: 'RemoteAccessRequest',
@@ -8550,7 +8605,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'ResumeAgentOptions',
-    declaration: 'export interface ResumeAgentOptions {\n    readonly resumeSessionId: SessionId;\n    readonly agentOptions?: AgentOptions;\n    readonly signal?: AbortSignal;\n    readonly setup?: AgentSetup;\n}',
+    declaration: 'export interface ResumeAgentOptions {\n    readonly resumeSessionId: SessionId;\n    readonly agentOptions?: AgentOptions;\n    readonly signal?: AbortSignal;\n    readonly admitResume?: (session: Session) => boolean;\n    readonly setup?: AgentSetup;\n}',
   },
   {
     name: 'ReviewDecision',
@@ -8762,7 +8817,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'Session',
-    declaration: 'export class Session {\n    get surface(): SessionSurface;\n    readonly header: SessionHeader;\n    readonly inheritedEventCount: SessionLogOffset;\n    get id(): SessionId;\n    readonly firstLiveSeq: SessionLogOffset;\n    readonly firstLifecycleSeq: SessionLogOffset;\n    static create(id: SessionId, seed?: readonly SessionEvent[], header?: SessionHeader, inheritedEventCount?: SessionLogOffset, projections?: readonly SessionMessageProjection[]): Session;\n    static fromRestore(id: SessionId, seed: readonly SessionEvent[], header: SessionHeader, inheritedEventCount: SessionLogOffset, eventState: SessionSeedEventState, projections?: readonly SessionMessageProjection[]): Session;\n    eventAt(seq: SessionSeq): SessionEvent | undefined;\n    snapshotEvents(fromSeq: SessionLogOffset = SessionLogOffset(0), toSeqExclusive: SessionLogOffset = this.seq): readonly SessionEvent[];\n    ownEvents(): readonly SessionEvent[];\n    isOwnSeq(seq: SessionSeq): boolean;\n    get seq(): SessionLogOffset;\n    get currentBatchPublication(): SessionEvent | undefined;\n    append(inputs: readonly SessionEventInput[]): readonly SessionEvent[];\n    append<T extends SessionEventType>(type: T, data: SessionEventMap[T], ...opts: T extends SurfaceEventType ? [\n        opts: SurfaceIntent<T>\n    ] : [\n    ]): SessionEvent<T>;\n    requestHeader(): EpochHeader | undefined;\n    requestContext(): RequestContext | undefined;\n    toolHistory(): ToolHistory;\n    deriveMessages(): Message[];\n    deriveEventMessage(event:  /* …truncated — full shape in source */',
+    declaration: 'export class Session {\n    get surface(): SessionSurface;\n    readonly header: SessionHeader;\n    readonly inheritedEventCount: SessionLogOffset;\n    get id(): SessionId;\n    readonly firstLiveSeq: SessionLogOffset;\n    readonly firstLifecycleSeq: SessionLogOffset;\n    static create(id: SessionId, seed?: readonly SessionEvent[], header?: SessionHeader, inheritedEventCount?: SessionLogOffset, projections?: readonly SessionMessageProjection[]): Session;\n    static fromRestore(id: SessionId, seed: readonly SessionEvent[], header: SessionHeader, inheritedEventCount: SessionLogOffset, eventState: SessionSeedEventState, projections?: readonly SessionMessageProjection[]): Session;\n    matchesPersistenceSlice(offset: SessionLogOffset, events: readonly SessionEvent[]): boolean;\n    eventAt(seq: SessionSeq): SessionEvent | undefined;\n    snapshotEvents(fromSeq: SessionLogOffset = SessionLogOffset(0), toSeqExclusive: SessionLogOffset = this.seq): readonly SessionEvent[];\n    ownEvents(): readonly SessionEvent[];\n    isOwnSeq(seq: SessionSeq): boolean;\n    get seq(): SessionLogOffset;\n    get currentBatchPublication(): SessionEvent | undefined;\n    append(inputs: readonly SessionEventInput[]): readonly SessionEvent[];\n    append<T extends SessionEventType>(type: T, data: SessionEventMap[T], ...opts: T extends SurfaceEventType ? [\n        opts: SurfaceIntent<T>\n    ] : [\n    ]): SessionEvent<T>;\n    requestHeader(): EpochHeader | undefined;\n    requestContext(): RequestContext | undefined /* …truncated — full shape in source */',
   },
   {
     name: 'SessionAccess',
@@ -9114,7 +9169,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'SessionPersistenceOpenOptions',
-    declaration: 'export interface SessionPersistenceOpenOptions {\n    readonly signal?: AbortSignal;\n}',
+    declaration: 'export interface SessionPersistenceOpenOptions {\n    readonly signal?: AbortSignal;\n    readonly expectedCurrentRevision?: SessionPersistenceRevision;\n}',
   },
   {
     name: 'SessionPersistenceRevision',
@@ -9189,12 +9244,16 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export type SessionProjectionViewValues = {\n    [K in keyof SessionProjectionMap]: SessionProjectionViewValue<SessionProjectionMap[K]>;\n};',
   },
   {
+    name: 'SessionPromptReconcileRequest',
+    declaration: 'export interface SessionPromptReconcileRequest {\n    readonly sessionId: SessionId;\n    readonly requestId: SessionRequestId;\n    readonly mode: \'reconcile\';\n    readonly requestProof: string;\n    readonly clientTimeZone?: string;\n}',
+  },
+  {
     name: 'SessionPromptRequest',
-    declaration: 'export interface SessionPromptRequest {\n    readonly requestId: SessionRequestId;\n    readonly sessionId: SessionId;\n    readonly mode: \'queue\' | \'steer\';\n    readonly content: readonly PromptContentPart[];\n    readonly clientTimeZone?: string;\n}',
+    declaration: 'export interface SessionPromptRequest {\n    readonly requestId: SessionRequestId;\n    readonly sessionId: SessionId;\n    readonly mode: \'queue\' | \'steer\';\n    readonly content: readonly PromptContentPart[];\n    readonly clientTimeZone?: string;\n    readonly durability?: \'required\';\n}',
   },
   {
     name: 'SessionPromptValue',
-    declaration: 'export interface SessionPromptValue {\n    readonly accepted: true;\n}',
+    declaration: 'export interface SessionPromptValue {\n    readonly accepted: true;\n    readonly durable?: {\n        readonly messageId: string;\n        readonly seq: number;\n        readonly requestProof: string;\n    };\n}',
   },
   {
     name: 'SessionQueuedItem',
@@ -10690,7 +10749,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'Workspace',
-    declaration: 'export interface Workspace {\n    readonly id: WorkspaceId;\n    readonly path: string;\n    readonly title: string;\n    readonly createdAt: string;\n    readonly updatedAt: string;\n    readonly sessionIds: readonly SessionId[];\n    setTitle(title: string): Promise<void>;\n    attachSession(sessionId: SessionId): Promise<void>;\n    insertSessionBefore(sessionId: SessionId, beforeSessionId?: SessionId): Promise<void>;\n    detachSession(sessionId: SessionId): Promise<void>;\n    status(): Promise<\'ok\' | \'missing-dir\'>;\n}',
+    declaration: 'export interface Workspace {\n    readonly id: WorkspaceId;\n    readonly path: string;\n    readonly title: string;\n    readonly createdAt: string;\n    readonly updatedAt: string;\n    readonly sessionIds: readonly SessionId[];\n    setTitle(title: string): Promise<void>;\n    attachSession(sessionId: SessionId, admit?: () => void): Promise<void>;\n    insertSessionBefore(sessionId: SessionId, beforeSessionId?: SessionId): Promise<void>;\n    detachSession(sessionId: SessionId): Promise<void>;\n    status(): Promise<\'ok\' | \'missing-dir\'>;\n}',
   },
   {
     name: 'WorkspaceArchiveSessionRequest',
