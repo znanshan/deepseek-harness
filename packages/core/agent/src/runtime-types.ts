@@ -215,6 +215,13 @@ declare module './types.ts' {
     cancel(cause: AgentCancelCause, options?: CancelOptions): void
 
     /**
+     * Inspect the complete, cumulative inputs of the exact live turn before
+     * authorizing cancellation. This observation carries no mutation authority.
+     * @returns an immutable snapshot, or undefined outside a complete live claim.
+     */
+    observeClaimedTurn?(): { readonly turn: number; readonly messages: readonly UserMessage[] } | undefined
+
+    /**
      * Abort the live turn only when its cumulative claimed message IDs exactly
      * match the authorized set. Preserves pending input and wakes it after abort.
      * Agents without native claim tracking do not offer this operation.

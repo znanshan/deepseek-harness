@@ -1196,9 +1196,12 @@ it('cancels only the exact currently claimed set without consuming pending work'
     const message = (text: string) => createUserMessage({ content: [{ type: 'text', text }], source: { kind: 'user' } })
     const first = message('first'), sibling = message('sibling'), second = message('second')
     const duringClaim: boolean[] = []
+    const held: Array<ReturnType<NonNullable<Agent['observeClaimedTurn']>>> = []
     const duringClose: boolean[] = []
     ctx.on('agent/inbox/claimed', ({ agent: subject, turn, message: input }) => {
-      if (subject === agent) duringClaim.push(cancelClaimed(turn, [input.id], { kind: 'user' }))
+      if (subject !== agent) return
+      expect(agent.observeClaimedTurn?.()).toBeUndefined()
+      duringClaim.push(cancelClaimed(turn, [input.id], { kind: 'user' }))
     })
     ctx.on('session/event', (session, event) => {
       if (session === agent.session && event.type === 'turn/end' && event.data.turn === 2) {
@@ -1208,6 +1211,12 @@ it('cancels only the exact currently claimed set without consuming pending work'
     ctx.on('agent/pre-step', ({ agent: subject, turn, messages }, next) => {
       if (subject !== agent) return next()
       if (turn === 1) {
+        const claim = agent.observeClaimedTurn?.()
+        expect(claim?.turn).toBe(turn)
+        expect(claim?.messages).toEqual(messages)
+        expect(Object.isFrozen(claim?.messages)).toBe(true)
+        expect(Object.isFrozen(claim?.messages[0]?.source)).toBe(true)
+        held.push(claim)
         expect(messages.map(input => input.id)).toEqual([sibling.id, first.id])
         expect(cancelClaimed(turn, [first.id], { kind: 'user' })).toBe(false)
         expect(cancelClaimed(turn, [first.id, first.id], { kind: 'user' })).toBe(false)
@@ -1230,6 +1239,8 @@ it('cancels only the exact currently claimed set without consuming pending work'
     expect(cancelClaimed(2, [second.id], { kind: 'user' })).toBe(false)
     expect(duringClaim).toEqual([false, false, false])
     expect(duringClose).toEqual([false])
+    expect(agent.observeClaimedTurn?.()).toBeUndefined()
+    expect(held[0]?.messages.map(input => input.id)).toEqual([sibling.id, first.id])
   } finally {
     await ctx.fiber.dispose()
   }
