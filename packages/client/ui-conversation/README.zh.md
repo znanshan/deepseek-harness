@@ -238,3 +238,5 @@ selector 必须是 owner currency 的纯函数。非 null 返回值作为 `match
 无。
 
 </details>
+
+会话作用域内的 conversation 服务将明确选择的原消息传给 Session 客户端执行 `cancel(messageId)`。省略参数时沿用会话内的标准停止行为。按消息停止的请求若指向子会话，会在客户端拒绝，不会改成中止整个子会话。
