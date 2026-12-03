@@ -215,6 +215,17 @@ declare module './types.ts' {
     cancel(cause: AgentCancelCause, options?: CancelOptions): void
 
     /**
+     * Abort the live turn only when its cumulative claimed message IDs exactly
+     * match the authorized set. Preserves pending input and wakes it after abort.
+     * Agents without native claim tracking do not offer this operation.
+     * @param turn - the observed live turn number of this exact Agent object.
+     * @param messageIds - complete, nonempty set of distinct claimed IDs.
+     * @param cause - reason attached to the matched turn's abort signal.
+     * @returns whether the matched turn was newly aborted.
+     */
+    cancelClaimed?(turn: number, messageIds: readonly MessageId[], cause: AgentCancelCause): boolean
+
+    /**
    * Resolve after the current whole-agent activity reaches quiescence. This
    * follows replacement work started before the observed driver retires,
    * but does not identify the settlement of any particular message.

@@ -1185,3 +1185,52 @@ describe('Agent.cancel()', () => {
     await ctx.fiber.dispose()
   })
 })
+
+it('cancels only the exact currently claimed set without consuming pending work', async () => {
+  const adapter = new MockAdapter([textResponse('wrongly canceled sibling')])
+  const ctx = await harness(adapter)
+  try {
+    const agent = await ctx.agentLoop.create(SessionId('cancel-exact-claim'), { provider: 'mock', model: 'mock' })
+    const cancelClaimed = agent.cancelClaimed?.bind(agent)
+    if (cancelClaimed === undefined) throw new Error('Native AgentLoop must support claimed cancellation')
+    const message = (text: string) => createUserMessage({ content: [{ type: 'text', text }], source: { kind: 'user' } })
+    const first = message('first'), sibling = message('sibling'), second = message('second')
+    const duringClaim: boolean[] = []
+    const duringClose: boolean[] = []
+    ctx.on('agent/inbox/claimed', ({ agent: subject, turn, message: input }) => {
+      if (subject === agent) duringClaim.push(cancelClaimed(turn, [input.id], { kind: 'user' }))
+    })
+    ctx.on('session/event', (session, event) => {
+      if (session === agent.session && event.type === 'turn/end' && event.data.turn === 2) {
+        duringClose.push(cancelClaimed(2, [second.id], { kind: 'user' }))
+      }
+    })
+    ctx.on('agent/pre-step', ({ agent: subject, turn, messages }, next) => {
+      if (subject !== agent) return next()
+      if (turn === 1) {
+        expect(messages.map(input => input.id)).toEqual([sibling.id, first.id])
+        expect(cancelClaimed(turn, [first.id], { kind: 'user' })).toBe(false)
+        expect(cancelClaimed(turn, [first.id, first.id], { kind: 'user' })).toBe(false)
+        agent.followup(second)
+        expect(cancelClaimed(turn, [first.id, sibling.id], { kind: 'user' })).toBe(true)
+        expect(cancelClaimed(turn, [first.id, sibling.id], { kind: 'user' })).toBe(false)
+        expect(agent.inbox.nextTurn.map(input => input.id)).toEqual([second.id])
+      } else {
+        expect(messages.map(input => input.id)).toEqual([second.id])
+        expect(cancelClaimed(1, [first.id, sibling.id], { kind: 'user' })).toBe(false)
+        expect(cancelClaimed(1, [second.id], { kind: 'user' })).toBe(false)
+      }
+      return next()
+    })
+    agent.inject(sibling)
+    agent.followup(first)
+    await agent.whenIdle()
+    expect(userTexts(agent)).toEqual(['second'])
+    expect(adapter.requests).toHaveLength(1)
+    expect(cancelClaimed(2, [second.id], { kind: 'user' })).toBe(false)
+    expect(duringClaim).toEqual([false, false, false])
+    expect(duringClose).toEqual([false])
+  } finally {
+    await ctx.fiber.dispose()
+  }
+})

@@ -1122,7 +1122,7 @@ The turn is about to close: the model owes no response (no live tool calls, no f
  * Scope-filtered dispatch (`@deepseek-ai/dsh-scope`): agent-scoped listeners receive only that agent.
  * @mode serial
  */
-'agent/turn-stopping'(this: Scoped<Agent>, payload: { agent: Agent; turn: number; signal: AbortSignal /** Supply input to the next step of this turn only, while the event remains open. */ continueWith(message: UserMessage): void }): Promise<void> | void
+'agent/turn-stopping'(this: Scoped<Agent>, payload: { agent: Agent turn: number signal: AbortSignal /** Supply input to the next step of this turn only, while the event remains open. */ continueWith(message: UserMessage): void }): Promise<void> | void
 ```
 
 Types: [Scoped](scope.md) · [UserMessage](session.md)

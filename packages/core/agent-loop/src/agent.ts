@@ -19,7 +19,7 @@ import type {
   RequestErrorAction,
 } from '@deepseek-ai/dsh-agent'
 import { AgentModel, agentEvents, assembleContextFor } from '@deepseek-ai/dsh-agent'
-import type { GenerateOptions, LlmCallConfig, Message, PreparedLlmCall } from '@deepseek-ai/dsh-llm'
+import type { GenerateOptions, LlmCallConfig, Message, MessageId, PreparedLlmCall } from '@deepseek-ai/dsh-llm'
 import {
   LlmError,
   createAssistantMessage,
@@ -59,7 +59,14 @@ type Phase =
     lastTurn: number
     wakeRequested: boolean
   }
-  | { kind: 'running'; abort: AbortController; turn: number; step: number; wakeRequested: boolean }
+  | {
+    kind: 'running'
+    abort: AbortController
+    turn: number
+    step: number
+    wakeRequested: boolean
+    claimed: Set<MessageId> | undefined
+  }
 
 type StepEndReason = Extract<TurnEndReason, { kind: 'completed' | 'max-tokens' }>
 
@@ -202,6 +209,18 @@ export class ReactLoopAgent implements Agent {
     }
   }
 
+  cancelClaimed(turn: number, messageIds: readonly MessageId[], cause: AgentCancelCause): boolean {
+    const phase = this.phase
+    if (phase.kind !== 'running' || phase.turn !== turn || phase.abort.signal.aborted) return false
+    const claimed = phase.claimed
+    if (claimed === undefined || claimed.size === 0 || claimed.size !== messageIds.length) return false
+    const expected = new Set(messageIds)
+    if (expected.size !== claimed.size || !messageIds.every(id => claimed.has(id))) return false
+    if (this.inbox.hasPending) phase.wakeRequested = true
+    phase.abort.abort(cause)
+    return true
+  }
+
   runMaintenance<T>(job: (signal: AbortSignal) => Promise<T>): Promise<T> {
     if (this.phase.kind !== 'idle') throw new Error(`agent "${this.id}" already has active work`)
     const done = Promise.withResolvers<void>()
@@ -253,6 +272,7 @@ export class ReactLoopAgent implements Agent {
       turn: this.phase.lastTurn,
       step: 0,
       wakeRequested: false,
+      claimed: undefined,
     })
     this.loopCtx.agents.withInitiator(this, () => this.kick()).then(driver.resolve, driver.reject)
   }
@@ -293,8 +313,14 @@ export class ReactLoopAgent implements Agent {
     /* v8 ignore next -- private callers establish the running phase before proposing a step */
     if (this.phase.kind !== 'running') throw new Error(`agent "${this.id}": pre-step outside running phase`)
     const signal = this.phase.abort.signal
+    const phase = this.phase
+    const turnClaims = phase.claimed ?? new Set<MessageId>()
+    // Claim notifications may call back before the full batch has been determined.
+    phase.claimed = undefined
     const queued = this.inbox.claim(target, position.turn)
     const claimed = continuation.length === 0 ? queued : [...continuation, ...queued]
+    for (const message of claimed) turnClaims.add(message.id)
+    phase.claimed = turnClaims
     const selection = this.model.current()
     if (selection === undefined) {
       throw new Error(`agent "${this.id}" has no provider/model: set AgentOptions.provider and AgentOptions.model or record a model selection`)
@@ -447,6 +473,7 @@ export class ReactLoopAgent implements Agent {
       this.throwError(error)
     } finally {
       try {
+        phase.claimed = undefined
         // oxlint-disable-next-line typescript/no-non-null-assertion -- every exit assigns a turn ending
         this.session.append('turn/end', { turn, reason: turnEnds! })
       } catch (error: unknown) {
