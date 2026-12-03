@@ -127,14 +127,17 @@ export class RemoteAccessService extends TypertRemoteService {
   private readonly policies = new Map<string, PolicyEntry>()
   /** Policies whose failure was logged since the last `invalidate()`; their later failures stay silent. */
   private readonly reported = new Set<PolicyEntry>()
-  private readonly followers = new Set<AccessFollower>()
+  private readonly followers = new Set<Pick<AccessFollower, 'principal' | 'touch'>>()
   /** Aborted when this instance unloads; every open snapshot generation ends with it. */
   private readonly lifetime = new AbortController()
 
   /** @param ctx - owning Host plugin Context. */
   constructor(ctx: Context) {
     super(ctx, 'remoteAccess')
-    ctx.effect(() => () => { this.lifetime.abort() }, 'remoteAccess: snapshot generations')
+    ctx.effect(() => () => {
+      this.lifetime.abort()
+      this.followers.clear()
+    }, 'remoteAccess: snapshot generations')
     // Every index opens with the access snapshot of the Peer it speaks for.
     ctx.inject(['webServer'], (webCtx) => {
       webCtx.on('webserver/index-inject', (table, peer) => {
@@ -179,6 +182,27 @@ export class RemoteAccessService extends TypertRemoteService {
     for (const follower of this.followers) {
       if (key === undefined || canonicalJson(follower.principal) === key) follower.touch()
     }
+  }
+
+  /**
+   * Observe invalidations for the current Remote caller's filtered projection.
+   * This is a Host-only wake-up, not a grant or a snapshot of bindings.
+   * Owners and calls outside a Remote invocation need no invalidation.
+   * @param notify - synchronous wake-up of the projection reader.
+   * @returns disposer for this observation generation.
+   */
+  observeInvalidation(notify: () => void): () => void {
+    const principal = principalOf(this.ctx.invocation)
+    if (principal === undefined || this.lifetime.signal.aborted) return () => {}
+    const follower = {
+      principal,
+      touch: () => {
+        try { notify() }
+        catch (error) { this.ctx.logger.warn('remote access: projection wake-up failed', error) }
+      },
+    }
+    this.followers.add(follower)
+    return () => { this.followers.delete(follower) }
   }
 
   /**
