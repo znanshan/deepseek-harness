@@ -245,8 +245,8 @@ Generated from source by `scripts/gen-cordis-catalog.ts` (verified fresh by `pnp
  * @param answer - Complete structured answer batch, one item per question of the call.
  * @returns Whether the question is still continued; an accepted reply stays
  *   queued until the agent admits its user message.
- * @throws {UserQuestionError} `BAD_ANSWER` when the batch does not name each
- *   question of the call exactly once, or `REPLY_QUEUED` when a reply is
+ * @throws {UserQuestionError} `BAD_ANSWER` when the batch does not match the
+ *   original questions and offered choices, or `REPLY_QUEUED` when a reply is
  *   already waiting for admission.
  */
 @Remote answer(agent: Agent, callId: ToolCallId, answer: AskUserQuestionAnswer): boolean
@@ -283,11 +283,12 @@ async askTimed( request: AskUserQuestionRequest & { agent: Agent }, callId: Tool
  * metadata and still ask normally.
  *
  * @param request Questions, owner agent, and abort signal.
- * @returns The answer chosen or typed by the human.
+ * @returns The answer chosen or typed by the human, validated against the request.
  * @throws {UserQuestionError} code `ASK_ABORTED` when the supplied signal
  *   is already or becomes aborted, `CALLER_NOT_LIVE` when a supplied agent
  *   is not the registry's exact live instance, or `DELEGATED_CALLER` when
- *   that live agent has subagent origin.
+ *   that live agent has subagent origin, or `BAD_ANSWER` when the answer
+ *   does not match the requested questions and offered choices.
  */
 async ask(request: AskUserQuestionRequest): Promise<AskUserQuestionAnswer>
 ```

@@ -40,7 +40,7 @@ Connection 可用时，Host 入口会在 Connection 共享的 `/api` FetchHandle
 
 流式 Remote 使用 `@Remote({ mode: 'stream' })` 并返回 `Iterable` 或 `AsyncIterable`。`ctx.typertGateway.stream()` 执行与一元调用相同的 endpoint、参数、lookup 和取消校验，再返回可取消的业务项 iterable。Client 插件激活时打开 Gateway 自有的 `/api/remote.mux` WebSocket，并让它在空闲时保持连接。Connection 拥有重试调度；每次 retry 前，它要求 mux 取消候选或活动 socket，并且只做一次全新的物理连接尝试。Host 按配置的 `websocketHeartbeatIntervalMs` 间隔（默认 2 秒）发送 Ping 控制帧，浏览器在 WebSocket 协议层自动回复 Pong，使空闲网络中间层持续看到流量，而不新增 Remote 流帧。Pong、收到的任意帧，或未一次性完成的下行写入，都视为对端活动；默认 `'deflate'` 下，JSON 文本达到压缩阈值的帧异步 deflate，因此其完成总是计入。连续两个 Ping 间隔没有活动的 socket 会被终止，因此 Pong 被数据阻塞在拥塞链路上时连接仍会保持。`websocketCompression` 保持默认的 `'deflate'` 时，携带 `permessage-deflate` 的升级会协商该扩展，Host 压缩自己发出的、JSON 文本达到 1024 个字符 的帧；更短的帧不压缩，上行帧是否压缩由对端决定，设为 `'none'` 时接受同样的升级但不带该扩展。可独立取消的逻辑流共享这条连接；进程内 Connection 载体直接提供等价的流，不打开该 WebSocket。
 
-对受限流，Gateway 保留原调用经校验的参数与资源身份，在打开生产者前、每次拉取前以及等待返回后、释放该帧前重新裁决。撤权以 `remote-access/denied` 终止；没有下一帧的阻塞生产者不保证仅因 invalidate 立即唤醒。集合流仍须由相应资源 owner 对逐项结果过滤。
+对受限流，Gateway 保留原调用经校验的参数与资源身份。非 Owner socket 在打开新逻辑流前还须保持原 Peer 的准入资格；失去该资格时以 `gateway/peer-unadmitted` 拒绝新流。这与资源授权不同，也不承诺取消已受理工作。Gateway 在打开生产者前、每次拉取前以及等待返回后、释放该帧前重新裁决。撤权以 `remote-access/denied` 终止；没有下一帧的阻塞生产者不保证仅因 invalidate 立即唤醒。集合流仍须由相应资源 owner 对逐项结果过滤。
 
 非 owner 调用在资源集合合法时、lookup 前经过 `remoteAccess.admitCall`，包括可选领域资格以及等待后的 grant 复核。流出帧的既有同步资源检查保持独立；支持观察准入的端点仍须由领域 owner 核对实际观察或效果。
 

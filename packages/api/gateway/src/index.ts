@@ -310,7 +310,12 @@ export class TypertGatewayService extends Service implements TypertGateway {
                 return
               }
               try {
-                mux.handleUpgrade(req, socket, head, admission.peer)
+                const recheck = admission.admitsNewStream
+                mux.handleUpgrade(req, socket, head, admission.peer, recheck === undefined ? undefined : (endpoint) => {
+                  if (!recheck()) throw new TypertGatewayError(
+                    'gateway/peer-unadmitted', endpoint, 'the calling Peer no longer has valid carrier admission',
+                  )
+                })
               } catch (error) {
                 release()
                 socket.destroy()

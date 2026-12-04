@@ -137,6 +137,7 @@ export type TypertGatewayErrorCode =
   | 'gateway/lookup-unavailable'
   | 'gateway/method-unavailable'
   | 'gateway/peer-disposed'
+  | 'gateway/peer-unadmitted'
   | 'gateway/protocol'
   | 'gateway/provider-mismatch'
   | 'gateway/result-invalid'

@@ -426,6 +426,7 @@ type TypertGatewayErrorCode =
   | 'gateway/lookup-unavailable'
   | 'gateway/method-unavailable'
   | 'gateway/peer-disposed'
+  | 'gateway/peer-unadmitted'
   | 'gateway/protocol'
   | 'gateway/provider-mismatch'
   | 'gateway/result-invalid'
@@ -533,6 +534,15 @@ registerPolicy<K extends Exclude<keyof PrincipalMap, 'owner'>>(kind: K, policy: 
  * @param principal - affected principal; omitted for every principal.
  */
 invalidate(principal?: Principal): void
+
+/**
+ * Observe invalidations for the current Remote caller's filtered projection.
+ * This is a Host-only wake-up, not a grant or a snapshot of bindings.
+ * Owners and calls outside a Remote invocation need no invalidation.
+ * @param notify - synchronous wake-up of the projection reader.
+ * @returns disposer for this observation generation.
+ */
+observeInvalidation(notify: () => void): () => void
 
 /**
  * Decide one validated Gateway request, or a concrete effect its trusted Host owner resolved.

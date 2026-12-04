@@ -766,7 +766,7 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
       },
       {
         signature: 'readonly browserPeer: PeerScope',
-        description: 'The owner Peer every authenticated browser connection shares.',
+        description: 'Ordinary installation carrier Peer; a separately verified browser has its own admitted Peer.',
         parameters: [],
       },
       {
@@ -800,7 +800,7 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
       },
       {
         signature: 'admitConnection(request: ConnectionTrustRequest): ConnectionAdmission',
-        description: 'Claim a physical socket for an API Peer; browser sockets share their owner Peer.',
+        description: 'Claim a physical socket for an API Peer; browser sockets use their admitted Peer.',
         parameters: [{ name: 'request', description: 'authenticated upgrade request headers.' }],
         returns: 'the Peer and idempotent release, or 409 for duplicate API ownership. The carrier releases on socket termination or failed upgrade; release removes API admission synchronously without cancelling independent HTTP calls.',
       },
@@ -809,6 +809,45 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         description: 'Authenticate one frontend index request, owning a token redirect or 401. The cookie this mints is `Secure` when the mounted Web carrier serves TLS, which only that listener\'s protocol decides.',
         parameters: [{ name: 'request', description: 'root or configured-index HTTP request.' }, { name: 'response', description: 'response owned when the result is false.' }],
         returns: 'true only when the frontend may serve index.html.',
+      },
+      {
+        signature: 'authorizeIndexPeer(request: ConnectionIndexRequest, response: ConnectionIndexResponse): PeerScope | undefined',
+        description: 'Authenticate an index request and return its exact admitted Peer.',
+        parameters: [{ name: 'request', description: 'root or configured-index HTTP request.' }, { name: 'response', description: 'response owned when admission redirects or refuses the request.' }],
+        returns: 'admitted Peer, or undefined when the frontend must not serve the index.',
+      },
+      {
+        signature: 'beginVerifiedBrowserEnrollment(): Promise<{ readonly challenge: string } | undefined>',
+        description: 'Start trusted in-process enrollment for the selected subject; no login or resource grant is implied.',
+        parameters: [],
+        returns: 'the pending challenge, or undefined when enrollment is unavailable.',
+      },
+      {
+        signature: 'completeVerifiedBrowserEnrollment(proof: unknown): Promise<boolean>',
+        description: 'Complete the pending enrollment; success records a credential, not an authenticated Peer.',
+        parameters: [{ name: 'proof', description: 'untrusted browser registration response.' }],
+        returns: 'whether the enrollment was verified and durably recorded.',
+      },
+      {
+        signature: 'beginVerifiedBrowserAuthentication(): Promise<{ readonly challenge: string; readonly credentialId: string } | undefined>',
+        description: 'Issue a single-use authentication challenge for the selected registered browser.',
+        parameters: [],
+        returns: 'the pending challenge and credential id, or undefined when authentication is unavailable.',
+      },
+      {
+        signature: 'completeVerifiedBrowser(request: ConnectionIndexRequest, response: ConnectionIndexResponse, proof: unknown): Promise<void>',
+        description: 'Complete native verification and own the HTTP response; authentication alone grants no resources.',
+        parameters: [{ name: 'request', description: 'browser authentication request.' }, { name: 'response', description: 'response owned to completion.' }, { name: 'proof', description: 'untrusted browser authentication response.' }],
+      },
+      {
+        signature: 'revokeVerifiedBrowser(): void',
+        description: 'Seal new admission in this activation without cancelling accepted work.',
+        parameters: [],
+      },
+      {
+        signature: 'revokeVerifiedBrowserRegistration(): Promise<void>',
+        description: 'Seal immediately, then remove the durable enrollment through Credentials; deletion failure rejects.',
+        parameters: [],
       },
       {
         signature: 'authenticatedUrl(baseUrl: string): string',
@@ -2672,6 +2711,11 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         parameters: [],
       },
       {
+        signature: 'readonly verifiedBrowserPrincipal?: Principal',
+        description: 'Subject selected by the trusted launcher, with a different non-owner kind from carrierPrincipal. Selection grants neither login nor resource access.',
+        parameters: [],
+      },
+      {
         signature: 'readonly packageManager?: ProfilePnpmInvocation',
         description: 'Packaged applications supply their bundled runtime instead of a PATH executable.',
         parameters: [],
@@ -2746,6 +2790,12 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         signature: 'invalidate(principal?: Principal): void',
         description: 'Report that the bindings or condition answers for `principal` may have changed. Business packages call this on every grant, revocation, mode change, and expiry; open snapshots re-push, and the next failure of each policy is logged again.',
         parameters: [{ name: 'principal', description: 'affected principal; omitted for every principal.' }],
+      },
+      {
+        signature: 'observeInvalidation(notify: () => void): () => void',
+        description: 'Observe invalidations for the current Remote caller\'s filtered projection. This is a Host-only wake-up, not a grant or a snapshot of bindings. Owners and calls outside a Remote invocation need no invalidation.',
+        parameters: [{ name: 'notify', description: 'synchronous wake-up of the projection reader.' }],
+        returns: 'disposer for this observation generation.',
       },
       {
         signature: 'decide(request: RemoteAccessRequest<Principal>): RemoteAccessDecision',
@@ -4571,7 +4621,7 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         description: 'Answer a continued question. The reply is steered into the agent as a user message whose source names the call; that message is also the record that closes the question in the projection.',
         parameters: [{ name: 'agent', description: 'Live root agent for the owning Session.' }, { name: 'callId', description: 'Continued question identity.' }, { name: 'answer', description: 'Complete structured answer batch, one item per question of the call.' }],
         returns: 'Whether the question is still continued; an accepted reply stays queued until the agent admits its user message.',
-        throws: ['{UserQuestionError} `BAD_ANSWER` when the batch does not name each question of the call exactly once, or `REPLY_QUEUED` when a reply is already waiting for admission.'],
+        throws: ['{UserQuestionError} `BAD_ANSWER` when the batch does not match the original questions and offered choices, or `REPLY_QUEUED` when a reply is already waiting for admission.'],
       },
       {
         signature: '@Remote({ mode: \'stream\' }) async *attachWait(agent: Agent, callId: ToolCallId, signal: AbortSignal): AsyncIterable<{ remainingMs: number }>',
@@ -4590,8 +4640,8 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         signature: 'async ask(request: AskUserQuestionRequest): Promise<AskUserQuestionAnswer>',
         description: 'Ask the scoped answerer waterfall and wait for the user\'s answer.\n\nWhen a caller supplies an agent, human interaction is valid only for the exact live instance of an ordinary Session. Explicit subagent origin rejects delegated callers; historical ordinary forks may retain parent metadata and still ask normally.',
         parameters: [{ name: 'request', description: 'Questions, owner agent, and abort signal.' }],
-        returns: 'The answer chosen or typed by the human.',
-        throws: ['{UserQuestionError} code `ASK_ABORTED` when the supplied signal is already or becomes aborted, `CALLER_NOT_LIVE` when a supplied agent is not the registry\'s exact live instance, or `DELEGATED_CALLER` when that live agent has subagent origin.'],
+        returns: 'The answer chosen or typed by the human, validated against the request.',
+        throws: ['{UserQuestionError} code `ASK_ABORTED` when the supplied signal is already or becomes aborted, `CALLER_NOT_LIVE` when a supplied agent is not the registry\'s exact live instance, or `DELEGATED_CALLER` when that live agent has subagent origin, or `BAD_ANSWER` when the answer does not match the requested questions and offered choices.'],
       },
     ],
   },
@@ -4870,7 +4920,7 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
       },
       {
         signature: '@Remote({ mode: \'stream\' }) async *follow(signal: AbortSignal): AsyncIterable<WorkspaceFollowFrame>',
-        description: 'Stream a complete Workspace baseline followed by ordered increments. A non-owner receives only the Workspaces and Sessions `allows()` admits. When a delivered Workspace is no longer admitted at its next change or the next order change, the stream sends a `replace` frame with the complete filtered state instead of a `remove`, because a Client never resurrects a removed Workspace; a `remove` frame reports a deletion and reaches only a Client that received that Workspace.',
+        description: 'Stream a complete Workspace baseline followed by ordered increments. A non-owner receives only the Workspaces and Sessions `allows()` admits. Access invalidation replaces the filtered projection after queued domain increments, even when the Workspace itself has not changed. When a delivered Workspace is no longer admitted at its next change or the next order change, the stream sends a `replace` frame with the complete filtered state instead of a `remove`, because a Client never resurrects a removed Workspace; a `remove` frame reports a deletion and reaches only a Client that received that Workspace.',
         parameters: [{ name: 'signal', description: 'generation cancellation.' }],
         returns: 'baseline followed by ordered Workspace increments.',
       },
@@ -6349,7 +6399,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'ConnectionAdmission',
-    declaration: 'export type ConnectionAdmission = {\n    readonly peer: PeerScope;\n    readonly release: () => Promise<void>;\n} | {\n    readonly rejection: 401 | 403 | 409;\n};',
+    declaration: 'export type ConnectionAdmission = {\n    readonly peer: PeerScope;\n    readonly admitsNewStream?: () => boolean;\n    readonly release: () => Promise<void>;\n} | {\n    readonly rejection: 401 | 403 | 409;\n};',
   },
   {
     name: 'ConnectionFetchHandler',

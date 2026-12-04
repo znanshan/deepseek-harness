@@ -21,7 +21,7 @@ import { readFile } from 'node:fs/promises'
 import { dirname, extname, join, normalize, resolve, sep } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
-import type {} from '@deepseek-ai/dsh-client-connection'
+import type { PeerScope } from '@deepseek-ai/dsh-client-connection'
 import type {} from '@deepseek-ai/dsh-host-webserver'
 
 /** Stable Cordis plugin name. */
@@ -136,32 +136,33 @@ export function apply(ctx: Context, config: Config): void {
   // Connection's browser authentication writes the token exchange's 303 or
   // the 401 through a writeHead/end response; capture it as a Fetch response.
   // The answer stays a 401 unless Connection writes another one.
-  const authorizeIndex = (request: Request): Response | undefined => {
+  const authorizeIndex = (request: Request): { peer: PeerScope } | { refusal: Response } => {
     let status = 401
     let headers = new Headers()
     let body: string | undefined
-    const admitted = ctx.connection.authorizeIndex(request, {
+    const admitted = ctx.connection.authorizeIndexPeer(request, {
       writeHead(nextStatus, nextHeaders) {
         status = nextStatus
         headers = new Headers(nextHeaders)
       },
       end(text) { body = text },
     })
-    return admitted ? undefined : new Response(body, { status, headers })
+    return admitted === undefined ? { refusal: new Response(body, { status, headers }) } : { peer: admitted }
   }
   ctx.effect(() => ctx.webServer.registerFallback({
-    resource: (request, peer) => serveStatic(
-      request,
-      distRoot,
-      distIndex,
-      // A read with a Peer was admitted by its caller; an HTTP request carries
-      // none and passes Connection's browser authentication instead.
-      () => peer === undefined ? authorizeIndex(request) : undefined,
-      // The browser authentication admits the owner's shared browser Peer. The
-      // base goes in after all index transforms, so it precedes every resource
-      // reference they insert.
-      html => ctx.webServer.renderIndex(html, peer ?? ctx.connection.browserPeer)
-        .replace(/<head(?:\s[^>]*)?>/i, open => `${open}<base href="./">`),
-    ),
+    resource: (request, peer) => {
+      let admitted = peer
+      return serveStatic(request, distRoot, distIndex, () => {
+        if (admitted !== undefined) return undefined
+        const outcome = authorizeIndex(request)
+        if ('refusal' in outcome) return outcome.refusal
+        admitted = outcome.peer
+        return undefined
+      }, (html) => {
+        if (admitted === undefined) throw new Error('index has no admitted Peer')
+        return ctx.webServer.renderIndex(html, admitted)
+          .replace(/<head(?:\s[^>]*)?>/i, open => `${open}<base href="./">`)
+      })
+    },
   }), 'frontend-static: fallback seat')
 }

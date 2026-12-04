@@ -17,6 +17,11 @@ export interface ProfileContext {
   readonly name: string
   /** Installation-fixed non-owner identity for signed browser and API carriers. */
   readonly carrierPrincipal?: Principal
+  /**
+   * Subject selected by the trusted launcher, with a different non-owner kind
+   * from carrierPrincipal. Selection grants neither login nor resource access.
+   */
+  readonly verifiedBrowserPrincipal?: Principal
   /** Packaged applications supply their bundled runtime instead of a PATH executable. */
   readonly packageManager?: ProfilePnpmInvocation
   readonly dir: string

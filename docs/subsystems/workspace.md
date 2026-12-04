@@ -428,6 +428,8 @@ Host service backing the generated `ctx.remote.workspace` namespace.
 /**
  * Stream a complete Workspace baseline followed by ordered increments. A
  * non-owner receives only the Workspaces and Sessions `allows()` admits.
+ * Access invalidation replaces the filtered projection after queued domain
+ * increments, even when the Workspace itself has not changed.
  * When a delivered Workspace is no longer admitted at its next change or
  * the next order change, the stream sends a `replace` frame with the
  * complete filtered state instead of a `remove`, because a Client never

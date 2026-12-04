@@ -29,6 +29,7 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     'gateway/lookup-unavailable': TypertGatewayFaultDetails
     'gateway/method-unavailable': TypertGatewayFaultDetails
     'gateway/peer-disposed': TypertGatewayFaultDetails
+    'gateway/peer-unadmitted': TypertGatewayFaultDetails
     'gateway/protocol': TypertGatewayFaultDetails
     'gateway/provider-mismatch': TypertGatewayFaultDetails
     'gateway/result-invalid': TypertGatewayFaultDetails

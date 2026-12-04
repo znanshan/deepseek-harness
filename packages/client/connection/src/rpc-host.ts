@@ -1,5 +1,6 @@
 /** Host registry and HTTP adapter for generic Connection RPC channels. */
 
+import { randomUUID } from 'node:crypto'
 import { Context, Service } from '@deepseek-ai/cordis'
 import type { WebRoute } from '@deepseek-ai/dsh-host-webserver'
 import type { PeerId, PeerScope, Principal } from '@deepseek-ai/dsh-typert-protocol'
@@ -14,6 +15,7 @@ import { bridge } from './http-bridge.ts'
 import { isRemoteAuthority, isTrustedApiRequest } from './api-request-trust.ts'
 import { API_PATH } from './api-path.ts'
 import type { BrowserAuth } from './browser-auth.ts'
+import type { VerifiedBrowserCredentials } from './verified-browser-credentials.ts'
 import { Peer } from './peer.ts'
 import type {
   PeerAdmission,
@@ -68,13 +70,33 @@ declare module '@deepseek-ai/cordis' {
   }
 }
 
+function fixtureHeader(request: ConnectionTrustRequest, name: string): string | undefined {
+  const headers = request.headers
+  if (headers instanceof Headers) return headers.get(name) ?? undefined
+  const value = headers[name]
+  return typeof value === 'string' ? value : undefined
+}
+
+function refuseBrowser(response: ConnectionIndexResponse, status: 401 | 403): void {
+  response.writeHead(status, { 'cache-control': 'no-store' })
+  response.end(status === 401 ? 'unauthorized' : 'forbidden')
+}
+
+// PrincipalMap is extended by the embedding drivers; a standalone package
+// compilation sees only the built-in Owner kind.
+function isOwner(principal: { readonly kind: string }): boolean {
+  return principal.kind === 'owner'
+}
+
 /** Host Connection service whose channel registrations belong to the caller fiber. */
 export class HostConnectionService extends Service implements HostConnectionHandle {
-  /** The Peer every authenticated browser connection shares. */
+  /** Ordinary installation carrier Peer; verified-browser admission selects a separate Peer. */
   readonly browserPeer: PeerScope
   private readonly peers = new Map<PeerId, PeerRecord>()
   private readonly owner: Context
   private disposed = false
+  private verifiedBrowserPeer: Peer | undefined
+  private verifiedBrowserLease: string | undefined
   private readonly interceptors = new Map<string, ConnectionRpcInterceptor>()
   private readonly fetchRoutes = new Map<string, RegisteredFetchRoute>()
 
@@ -91,17 +113,26 @@ export class HostConnectionService extends Service implements HostConnectionHand
     private readonly trustedHosts: readonly string[],
     private readonly browserAuth: BrowserAuth,
     private readonly carrierPrincipal: Principal = Object.freeze({ kind: 'owner' }),
+    private readonly verifiedBrowser?: VerifiedBrowserCredentials,
   ) {
     super(ctx, 'connection')
+    if (verifiedBrowser !== undefined && (isOwner(verifiedBrowser.principal) || isOwner(carrierPrincipal))) {
+      throw new Error('verified browser requires a non-owner authority and carrier')
+    }
     this.owner = ctx
     this.browserPeer = new Peer(ctx, { principal: this.carrierPrincipal })
     ctx.effect(() => async () => {
       this.disposed = true
       const peers = [this.browserPeer, ...Array.from(this.peers.values(), record => record.peer)]
+      if (this.verifiedBrowserPeer !== undefined) peers.push(this.verifiedBrowserPeer)
       this.peers.clear()
       await Promise.all(peers.map(peer => peer.dispose()))
     }, 'client-connection: Peer scopes')
     this.allowsRemoteAuthorities = trustedHosts.some(isRemoteAuthority)
+  }
+
+  private verificationActive(owner: VerifiedBrowserCredentials): boolean {
+    return !this.disposed && !owner.isSealed
   }
 
   /** Generic channel registry scoped to the Context reading this service. */
@@ -133,6 +164,14 @@ export class HostConnectionService extends Service implements HostConnectionHand
     if (!this.isTrusted(request)) return { rejection: 403 }
     if (this.disposed) return { rejection: 401 }
     const secure = this.owner.get('webServer')?.protocol === 'https:'
+    if (this.verifiedBrowser !== undefined) {
+      const peer = this.verifiedBrowserPeer
+      const lease = this.verifiedBrowserLease
+      return peer !== undefined && lease !== undefined && !this.verifiedBrowser.isSealed && !peer.signal.aborted
+        && this.fixtureAudience(request)
+        && this.browserAuth.authenticateVerifiedBrowser(request, secure) === lease
+        ? { peer } : { rejection: 401 }
+    }
     if (this.browserAuth.isAuthenticated(request, secure)) return { peer: this.browserPeer }
     const id = this.browserAuth.authenticateApi(request, secure)
     const record = id === undefined ? undefined : this.peers.get(id)
@@ -148,13 +187,23 @@ export class HostConnectionService extends Service implements HostConnectionHand
   admitConnection(request: ConnectionTrustRequest): ConnectionAdmission {
     const admission = this.admit(request)
     if ('rejection' in admission) return admission
-    const record = this.peers.get(admission.peer.id)
-    if (record === undefined) return { ...admission, release: () => Promise.resolve() }
+    const peer = admission.peer
+    // A socket is not a new authentication grant. Non-owner streams must
+    // continue to speak for the exact Peer admitted by the original request.
+    const check = isOwner(peer.principal) ? {} : {
+      admitsNewStream: () => {
+        const current = this.admit(request)
+        return 'peer' in current && current.peer === peer && !peer.signal.aborted
+      },
+    }
+    const record = this.peers.get(peer.id)
+    if (record === undefined) return { ...admission, ...check, release: () => Promise.resolve() }
     if (record.ownsSocket) return { rejection: 409 }
     record.ownsSocket = true
     let released: Promise<void> | undefined
     return {
       peer: record.peer,
+      ...check,
       release: () => {
         if (released !== undefined) return released
         this.peers.delete(record.peer.id)
@@ -186,6 +235,7 @@ export class HostConnectionService extends Service implements HostConnectionHand
       response.end(this.disposed ? 'unauthorized' : 'forbidden')
       return
     }
+    if (this.verifiedBrowser !== undefined) { refuseBrowser(response, 401); return }
     this.browserAuth.authorizeConnect(request, response,
       this.owner.get('webServer')?.protocol === 'https:', interactions => this.publishPeer(interactions))
   }
@@ -194,7 +244,91 @@ export class HostConnectionService extends Service implements HostConnectionHand
    * Authenticate an index request; native TLS listeners mint Secure cookies.
    */
   authorizeIndex(request: ConnectionIndexRequest, response: ConnectionIndexResponse): boolean {
-    return this.browserAuth.authorizeIndex(request, response, this.ctx.get('webServer')?.protocol === 'https:')
+    return this.authorizeIndexPeer(request, response) !== undefined
+  }
+
+  /** The authenticated index Peer is the one whose access snapshot may be rendered. */
+  authorizeIndexPeer(request: ConnectionIndexRequest, response: ConnectionIndexResponse): PeerScope | undefined {
+    if (this.verifiedBrowser === undefined) {
+      return this.browserAuth.authorizeIndex(request, response, this.ctx.get('webServer')?.protocol === 'https:')
+        ? this.browserPeer : undefined
+    }
+    if (new URL(request.url ?? '/', 'http://dsh.invalid').searchParams.has('token')) {
+      refuseBrowser(response, 401)
+      return undefined
+    }
+    const admission = this.admit(request)
+    if ('peer' in admission) return admission.peer
+    refuseBrowser(response, admission.rejection)
+    return undefined
+  }
+
+  private verifiedOrigin(): string | undefined {
+    const server = this.owner.get('webServer')
+    return server?.host === '127.0.0.1' && server.protocol === 'http:'
+      ? 'http://localhost:' + String(server.port) : undefined
+  }
+
+  private fixtureAudience(request: ConnectionTrustRequest): boolean {
+    const origin = this.verifiedOrigin()
+    return origin !== undefined && fixtureHeader(request, 'host') === new URL(origin).host
+      && (fixtureHeader(request, 'origin') === undefined || fixtureHeader(request, 'origin') === origin)
+  }
+
+  async beginVerifiedBrowserEnrollment(): Promise<{ readonly challenge: string } | undefined> {
+    const origin = this.verifiedOrigin()
+    return !this.disposed && origin !== undefined ? this.verifiedBrowser?.beginEnrollment(origin) : undefined
+  }
+
+  async completeVerifiedBrowserEnrollment(proof: unknown): Promise<boolean> {
+    const origin = this.verifiedOrigin()
+    return !this.disposed && origin !== undefined
+      ? await this.verifiedBrowser?.completeEnrollment(origin, proof) === true : false
+  }
+
+  async beginVerifiedBrowserAuthentication(): Promise<{ readonly challenge: string; readonly credentialId: string } | undefined> {
+    const origin = this.verifiedOrigin()
+    return !this.disposed && origin !== undefined ? this.verifiedBrowser?.beginAuthentication(origin) : undefined
+  }
+
+  /** Complete one lease only after the native credential owner commits verification. */
+  async completeVerifiedBrowser(request: ConnectionIndexRequest, response: ConnectionIndexResponse, proof: unknown): Promise<void> {
+    const owner = this.verifiedBrowser
+    const origin = this.verifiedOrigin()
+    if (owner === undefined || origin === undefined || !this.verificationActive(owner)) {
+      refuseBrowser(response, 401)
+      return
+    }
+    const host = fixtureHeader(request, 'host')
+    if (!this.isTrusted(request) || !this.fixtureAudience(request) || request.method !== 'POST'
+      || host === undefined || fixtureHeader(request, 'origin') !== 'http://' + host) {
+      refuseBrowser(response, 403)
+      return
+    }
+    if (!await owner.verify(origin, proof) || !this.verificationActive(owner)) {
+      refuseBrowser(response, 401)
+      return
+    }
+    // One registered subject has one scope per activation; rotating only the
+    // lease blocks old admissions without disposing already accepted work.
+    const peer = this.verifiedBrowserPeer ?? new Peer(this.owner, { principal: owner.principal })
+    if (peer.signal.aborted) { refuseBrowser(response, 401); return }
+    this.verifiedBrowserPeer = peer
+    const lease = randomUUID()
+    this.verifiedBrowserLease = lease
+    this.browserAuth.issueVerifiedBrowser(request, response, false, lease)
+  }
+
+  /** Registration revocation seals this activation before any asynchronous deletion. */
+  revokeVerifiedBrowser(): void {
+    this.verifiedBrowser?.seal()
+    this.verifiedBrowserLease = undefined
+  }
+
+  async revokeVerifiedBrowserRegistration(): Promise<void> {
+    this.revokeVerifiedBrowser()
+    if (this.verifiedBrowser === undefined) throw new Error('verified browser is not enabled')
+    await this.verifiedBrowser.revoke()
   }
 
   /** Add this process's launch token to the clean application URL. */

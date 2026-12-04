@@ -39,6 +39,7 @@
   "dependencies": {
     "@deepseek-ai/dsh-credentials": "workspace:*",
     "@deepseek-ai/schemastery": "workspace:~",
+    "@simplewebauthn/server": "14.1.0",
     "zod": "4.6.6"
   },
   "files": [

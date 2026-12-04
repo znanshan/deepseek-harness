@@ -90,16 +90,19 @@ export class RemoteStreamMuxServer {
    * @param socket - carrier socket transferred to the WebSocket server.
    * @param head - bytes already read after the HTTP upgrade headers.
    * @param peer - Peer the upgrade was admitted as.
+   * @param checkAdmission - optional synchronous recheck before every new logical stream.
    */
-  handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer, peer: PeerScope): void {
+  handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer, peer: PeerScope, checkAdmission?: (endpoint: string) => void): void {
     this.server.handleUpgrade(req, socket, head, (websocket) => {
       const release = bindPeer(websocket, peer)
       if (release === undefined) return
       const alive = (): void => { this.missedHeartbeats.set(websocket, 0) }
       alive()
       this.startHeartbeat()
-      const bound: BoundStreamOpener = (endpoint, payload, uplink, control, window) =>
-        this.open(endpoint, payload, uplink, peer, control, window)
+      const bound: BoundStreamOpener = (endpoint, payload, uplink, control, window) => {
+        checkAdmission?.(endpoint)
+        return this.open(endpoint, payload, uplink, peer, control, window)
+      }
       const connection = new RemoteStreamMuxConnection(
         websocket, bound, this.failure, this.streamInboxBytes, this.compression, alive,
       )

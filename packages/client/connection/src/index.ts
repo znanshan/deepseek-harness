@@ -14,6 +14,7 @@ import { bridge, DEFAULT_MAX_REQUEST_BODY_BYTES } from './http-bridge.ts'
 import { assertTrustedAuthority } from './api-request-trust.ts'
 import { BrowserAuth } from './browser-auth.ts'
 import { HostConnectionService } from './rpc-host.ts'
+import { VerifiedBrowserCredentials, type VerifiedBrowserOptions } from './verified-browser-credentials.ts'
 import { ConnectionRecoveryConfigSchema, resolveConnectionConfig, type ConnectionRecoveryConfig } from './recovery-config.ts'
 
 export type {
@@ -125,7 +126,7 @@ export const Config: z<ConnectionConfig> = z.object({
  * @param ctx - Host plugin context.
  * @param config - resolved plugin config (schema defaults applied).
  */
-export async function apply(ctx: Context, config?: ConnectionConfig): Promise<void> {
+export async function apply(ctx: Context, config?: ConnectionConfig, verifiedOptions?: VerifiedBrowserOptions): Promise<void> {
   const recovery = resolveConnectionConfig(config?.recovery)
   // The Loader resolves schema defaults; hand-built test contexts may pass none.
   const trustedHosts = config?.trustedHosts ?? []
@@ -135,11 +136,17 @@ export async function apply(ctx: Context, config?: ConnectionConfig): Promise<vo
   // silently authorizing its hostname prefix at request time.
   for (const entry of trustedHosts) assertTrustedAuthority(entry)
   assertImageBodyCapacity(ctx, maxRequestBodyBytes)
+  const profile = ctx.root.get('profileContext')
+  const selected = profile?.verifiedBrowserPrincipal
+  if (selected !== undefined && verifiedOptions !== undefined)
+    throw new Error('client-connection: conflicting verified browser subject sources')
+  const verifiedPrincipal = selected ?? verifiedOptions?.principal
   const connection = new HostConnectionService(
     ctx,
     trustedHosts,
     await BrowserAuth.create(ctx.root, ctx.credentials, cookieMaxAgeDays),
-    ctx.root.get('profileContext')?.carrierPrincipal,
+    profile?.carrierPrincipal,
+    verifiedPrincipal === undefined ? undefined : new VerifiedBrowserCredentials(ctx, verifiedPrincipal),
   )
   ctx.inject(['webServer'], (webCtx) => {
     assertImageBodyCapacity(webCtx, maxRequestBodyBytes)

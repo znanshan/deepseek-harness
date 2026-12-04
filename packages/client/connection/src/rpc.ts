@@ -124,7 +124,9 @@ export type PeerAdmission =
 export type ConnectionAdmission =
   | {
     readonly peer: PeerScope
-    /** Remove and dispose an API Peer; browser releases leave the shared browser Peer intact. */
+    /** Recheck the original non-owner credential before admitting each new logical stream. */
+    readonly admitsNewStream?: () => boolean
+    /** Remove and dispose an API Peer; browser releases leave their admitted Peer intact. */
     readonly release: () => Promise<void>
   }
   | { readonly rejection: 401 | 403 | 409 }
@@ -214,7 +216,7 @@ export interface HostConnectionHandle {
   readonly rpc: HostConnectionRpc
   /** Exact Fetch routes for streaming or browser-native responses. */
   readonly fetch: HostConnectionFetch
-  /** The owner Peer every authenticated browser connection shares. */
+  /** Ordinary installation carrier Peer; a separately verified browser has its own admitted Peer. */
   readonly browserPeer: PeerScope
 
   /**
@@ -253,7 +255,7 @@ export interface HostConnectionHandle {
   createPeer(options: { readonly principal: Principal; readonly interactions?: 'answer' | 'none' }): PeerScope
 
   /**
-   * Claim a physical socket for an API Peer; browser sockets share their owner Peer.
+   * Claim a physical socket for an API Peer; browser sockets use their admitted Peer.
    * @param request - authenticated upgrade request headers.
    * @returns the Peer and idempotent release, or 409 for duplicate API ownership.
    * The carrier releases on socket termination or failed upgrade; release removes
@@ -270,6 +272,42 @@ export interface HostConnectionHandle {
    * @returns true only when the frontend may serve index.html.
    */
   authorizeIndex(request: ConnectionIndexRequest, response: ConnectionIndexResponse): boolean
+
+  /**
+   * Authenticate an index request and return its exact admitted Peer.
+   * @param request - root or configured-index HTTP request.
+   * @param response - response owned when admission redirects or refuses the request.
+   * @returns admitted Peer, or undefined when the frontend must not serve the index.
+   */
+  authorizeIndexPeer(request: ConnectionIndexRequest, response: ConnectionIndexResponse): PeerScope | undefined
+
+  /**
+   * Start trusted in-process enrollment for the selected subject; no login or resource grant is implied.
+   * @returns the pending challenge, or undefined when enrollment is unavailable.
+   */
+  beginVerifiedBrowserEnrollment(): Promise<{ readonly challenge: string } | undefined>
+  /**
+   * Complete the pending enrollment; success records a credential, not an authenticated Peer.
+   * @param proof - untrusted browser registration response.
+   * @returns whether the enrollment was verified and durably recorded.
+   */
+  completeVerifiedBrowserEnrollment(proof: unknown): Promise<boolean>
+  /**
+   * Issue a single-use authentication challenge for the selected registered browser.
+   * @returns the pending challenge and credential id, or undefined when authentication is unavailable.
+   */
+  beginVerifiedBrowserAuthentication(): Promise<{ readonly challenge: string; readonly credentialId: string } | undefined>
+  /**
+   * Complete native verification and own the HTTP response; authentication alone grants no resources.
+   * @param request - browser authentication request.
+   * @param response - response owned to completion.
+   * @param proof - untrusted browser authentication response.
+   */
+  completeVerifiedBrowser(request: ConnectionIndexRequest, response: ConnectionIndexResponse, proof: unknown): Promise<void>
+  /** Seal new admission in this activation without cancelling accepted work. */
+  revokeVerifiedBrowser(): void
+  /** Seal immediately, then remove the durable enrollment through Credentials; deletion failure rejects. */
+  revokeVerifiedBrowserRegistration(): Promise<void>
 
   /**
    * Add the fresh process token to an ordinary Web application URL.
