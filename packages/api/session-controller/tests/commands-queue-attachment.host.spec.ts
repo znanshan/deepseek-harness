@@ -249,7 +249,7 @@ describe('Session queue commands', () => {
     await expectFailure(Promise.resolve().then(() => controller.cancel({
       sessionId: brandString<SessionId>('missing'),
     })), 'session/not-found')
-    expect(controller.cancel({ sessionId: agent.id })).toEqual({ accepted: true })
+    await expect(controller.cancel({ sessionId: agent.id })).resolves.toEqual({ accepted: true })
     expect(cancel).toHaveBeenCalledWith({ kind: 'user' }, { keepInbox: true })
     await ctx.fiber.dispose()
   })
@@ -394,4 +394,103 @@ describe('Session attachment reads', () => {
       await ctx.fiber.dispose()
     }
   })
+})
+
+it('qualifies the original message again at an installed targeted cancel handler', async () => {
+  const { ctx, controller, agent, cancel } = await commandHarness()
+  try {
+    const original = createUserMessage({ content: [{ type: 'text', text: 'stop this' }], source: { kind: 'user' } })
+    agent.session.append('user/message', original, { surfaceOp: 'append' })
+    const request = { sessionId: agent.id, messageId: original.id }
+    const admit = vi.fn(() => true)
+    await expect(controller.cancel(request, admit)).rejects.toMatchObject({ code: 'remote-access/denied' })
+    expect(cancel).not.toHaveBeenCalled()
+    const handler = vi.fn(({ source, message, authorize }: { source: Agent; message: UserMessage; authorize(): boolean }) => {
+      expect(source).toBe(agent)
+      expect(message.id).toBe(original.id)
+      return authorize() ? true : undefined
+    })
+    ctx.on('session/targeted-cancel', handler)
+    admit.mockClear()
+    await expect(controller.cancel(request, admit)).resolves.toEqual({ accepted: true })
+    expect(admit.mock.calls).toEqual([
+      [{ kind: 'session-targeted-cancel', agent, message: original }],
+      [{ kind: 'session-targeted-cancel', agent, message: original }],
+    ])
+    expect(handler).toHaveBeenCalledOnce()
+    expect(cancel).not.toHaveBeenCalled()
+    admit.mockReset().mockReturnValueOnce(true).mockReturnValue(false)
+    await expect(controller.cancel(request, admit)).rejects.toMatchObject({ code: 'remote-access/denied' })
+    expect(cancel).not.toHaveBeenCalled()
+  } finally {
+    await ctx.fiber.dispose()
+  }
+})
+
+it('refuses targeted cancellation on a changed or aborted async history cut', async () => {
+  const { ctx, controller, agent, cancel } = await commandHarness()
+  try {
+    const original = createUserMessage({ content: [{ type: 'text', text: 'original' }], source: { kind: 'user' } })
+    agent.session.append('user/message', original, { surfaceOp: 'append' })
+    const request = { sessionId: agent.id, messageId: original.id }
+    const handler = vi.fn(({ authorize }: { authorize(): boolean }): true | undefined => authorize() ? true : undefined)
+    ctx.on('session/targeted-cancel', handler)
+    const read = agent.session.readEvents.bind(agent.session)
+    const entered = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const snapshot = vi.spyOn(agent.session, 'readEvents').mockImplementationOnce(async (...args) => {
+      const events = await read(...args)
+      entered.resolve()
+      await release.promise
+      return events
+    })
+    const pending = controller.cancel(request)
+    const rejected = expect(pending).rejects.toMatchObject({ code: 'remote-access/denied' })
+    await entered.promise
+    const another = createUserMessage({ content: [{ type: 'text', text: 'new input' }], source: { kind: 'user' } })
+    agent.session.append('user/message', another, { surfaceOp: 'append' })
+    release.resolve()
+    await rejected
+    expect(handler).not.toHaveBeenCalled()
+    const abort = new AbortController()
+    snapshot.mockImplementationOnce(async (...args) => {
+      const events = await read(...args)
+      abort.abort()
+      return events
+    })
+    await expect(controller.cancel(request, undefined, abort.signal)).rejects.toMatchObject({ code: 'remote-access/denied' })
+    expect(handler).not.toHaveBeenCalled()
+    snapshot.mockRestore()
+    await expect(controller.cancel(request)).resolves.toEqual({ accepted: true })
+    expect(handler).toHaveBeenCalledOnce()
+    expect(cancel).not.toHaveBeenCalled()
+  } finally {
+    await ctx.fiber.dispose()
+  }
+})
+
+it('refuses non-Human, missing and unqualified targeted effects without ordinary cancel fallback', async () => {
+  const { ctx, controller, agent, cancel } = await commandHarness()
+  try {
+    const context = createUserMessage({ content: [{ type: 'text', text: 'context' }], source: { kind: 'test' } })
+    const original = createUserMessage({ content: [{ type: 'text', text: 'human' }], source: { kind: 'user' } })
+    agent.session.append('user/message', context, { surfaceOp: 'append' })
+    agent.session.append('user/message', original, { surfaceOp: 'append' })
+    let late: (() => boolean) | undefined
+    const handler = vi.fn(({ authorize }: { authorize(): boolean }): true => {
+      late = authorize
+      return true
+    })
+    ctx.on('session/targeted-cancel', handler)
+    for (const messageId of [context.id, brandString<MessageId>('missing-human')]) {
+      await expect(controller.cancel({ sessionId: agent.id, messageId })).rejects.toMatchObject({ code: 'remote-access/denied' })
+    }
+    expect(handler).not.toHaveBeenCalled()
+    await expect(controller.cancel({ sessionId: agent.id, messageId: original.id })).rejects.toMatchObject({ code: 'remote-access/denied' })
+    expect(handler).toHaveBeenCalledOnce()
+    expect(late?.()).toBe(false)
+    expect(cancel).not.toHaveBeenCalled()
+  } finally {
+    await ctx.fiber.dispose()
+  }
 })

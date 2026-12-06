@@ -461,8 +461,8 @@ export class SessionController extends TypertRemoteService {
    * @returns acknowledgement that cancellation was requested.
    */
   @Remote('cancel')
-  cancel(request: SessionCancelRequest): SessionCancelValue {
-    return this.commands.cancel(request, this.bindCommandAdmission(request))
+  cancel(request: SessionCancelRequest): Promise<SessionCancelValue> {
+    return this.commands.cancel(request, this.bindCommandAdmission(request), this.ctx.invocation?.signal)
   }
 
   private bindCommandAdmission(

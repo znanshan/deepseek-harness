@@ -329,6 +329,8 @@ export interface SessionUpdateQueueValue {
 /** Active-turn cancellation request. */
 export interface SessionCancelRequest {
   readonly sessionId: SessionId
+  /** Exact original input for installed routed cancellation. */
+  readonly messageId?: MessageId
 }
 
 /** Receipt after cancellation is admitted to the live Agent. */

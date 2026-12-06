@@ -126,6 +126,20 @@ function promptRequestProof(request: SessionPromptRequest): string {
   return 'v1:' + createHash('sha256').update(promptProofInput(request)).digest('hex')
 }
 
+declare module '@deepseek-ai/cordis' {
+  interface Events {
+    /**
+     * Trusted local handler for explicitly addressed routed cancellation.
+     * @param payload.source - current public Agent holding the original input.
+     * @param payload.message - exact original non-inherited Human message.
+     * @param payload.authorize - recheck the same observed effect immediately before execution.
+     * @returns true after a matching operation takes effect.
+     * @mode bail
+     */
+    'session/targeted-cancel'(payload: { source: Agent; message: UserMessage; authorize(): boolean }): true | undefined
+  }
+}
+
 /** Implements Session business commands delegated by the Session Controller Remote service. */
 export class SessionCommandController {
   /** First-insertion facts cached per exact Session; the log remains the recovery source. */
@@ -863,8 +877,10 @@ export class SessionCommandController {
    * @param request - Session whose active Agent turn is cancelled.
    * @returns acknowledgement that cancellation was requested.
    */
-  cancel(request: SessionCancelRequest, admit?: CommandAdmission): SessionCancelValue {
+  async cancel(request: SessionCancelRequest, admit?: CommandAdmission, signal?: AbortSignal): Promise<SessionCancelValue> {
+    signal?.throwIfAborted()
     const agent = this.ctx.agents.get(request.sessionId)
+    if (request.messageId !== undefined) return this.cancelTargeted(agent, request.messageId, admit, signal)
     if (admit !== undefined) {
       if (agent === undefined) return this.commandDenied('session/cancel')
       this.checkCommand(agent, 'session/cancel', admit, { kind: 'session-cancel', agent })
@@ -881,6 +897,42 @@ export class SessionCommandController {
     }
     agent.cancel({ kind: 'user' }, { keepInbox: true })
     return { accepted: true }
+  }
+
+  private async cancelTargeted(agent: Agent | undefined, messageId: MessageId, admit?: CommandAdmission, signal?: AbortSignal): Promise<SessionCancelValue> {
+    const action = 'session/cancel'
+    if (agent === undefined || !this.currentCommandAgent(agent)) return this.commandDenied(action)
+    const session = agent.session
+    const seq = session.seq
+    const current = () => !signal?.aborted && this.currentCommandAgent(agent) && agent.session === session && session.seq === seq
+    // The async snapshot is tied to this exact live history cut. A changed cut
+    // must be observed again by a new request, never authorize stale input.
+    const events = await session.readEvents(session.inheritedEventCount, seq)
+    if (!current()) return this.commandDenied(action)
+    const sources = events.filter(event =>
+      event.type === 'user/message' && event.data.id === messageId && event.data.source.kind === 'user')
+    const original = sources[0]
+    if (sources.length !== 1 || original?.type !== 'user/message') return this.commandDenied(action)
+    const message = original.data
+    const effect = { kind: 'session-targeted-cancel', agent, message }
+    this.checkCommand(agent, action, admit, effect)
+    if (!current()) return this.commandDenied(action)
+    let authorized = false
+    let open = true
+    const authorize = () => {
+      if (!open || !current()) return false
+      this.checkCommand(agent, action, admit, effect)
+      if (!current()) return false
+      authorized = true
+      return true
+    }
+    try {
+      const result = this.ctx.bail('session/targeted-cancel', { source: agent, message, authorize })
+      if (result !== true || !authorized) return this.commandDenied(action)
+      return { accepted: true }
+    } finally {
+      open = false
+    }
   }
 
   private commandDenied(action: string): never {
