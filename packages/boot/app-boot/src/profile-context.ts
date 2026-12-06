@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { composeEntries, loadProfileDirectory, PROFILE_PATCH_FILENAME, type Profile } from './profile.ts'
 import { loadOptionalPatches, loadOverlayPatches } from './index.ts'
 import type { PatchOptions } from '@deepseek-ai/cordis-plugin-include'
+import type { Principal } from '@deepseek-ai/dsh-typert-protocol'
 
 /** Application-owned package manager executable; environment applies only to package operations. */
 export interface ProfilePnpmInvocation {
@@ -14,6 +15,8 @@ export interface ProfilePnpmInvocation {
 /** Current profile facts; scheduling and mutation belong to their callers. */
 export interface ProfileContext {
   readonly name: string
+  /** Installation-fixed non-owner identity for signed browser and API carriers. */
+  readonly carrierPrincipal?: Principal
   /** Packaged applications supply their bundled runtime instead of a PATH executable. */
   readonly packageManager?: ProfilePnpmInvocation
   readonly dir: string

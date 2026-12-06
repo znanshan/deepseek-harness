@@ -2,6 +2,7 @@
 import { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import type {} from '@deepseek-ai/dsh-credentials'
+import type {} from '@deepseek-ai/dsh-app-boot'
 import { CONNECT_PATH } from '@deepseek-ai/dsh-client-connection'
 import type { ConnectionTrustRequest, PeerScope } from '@deepseek-ai/dsh-client-connection'
 import type {} from '@deepseek-ai/dsh-host-webserver'
@@ -29,8 +30,9 @@ export const Config: z<Config> = z.object({
  * @param config - validated browser and API cookie lifetime.
  */
 export async function apply(ctx: Context, config: Config): Promise<void> {
+  const principal = ctx[Context.root].get('profileContext')?.carrierPrincipal ?? Object.freeze({ kind: 'owner' } as const)
   const auth = await BrowserAuth.create(ctx[Context.root], ctx.credentials, config.cookieMaxAgeDays)
-  const peer = ctx.connection.createPeer({ principal: { kind: 'owner' } })
+  const peer = ctx.connection.createPeer({ principal })
   const apiPeers = new Map<PeerScope['id'], PeerScope>()
   ctx.connection.authentication.register({
     authenticate(request) {
@@ -69,7 +71,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
           return
         }
         auth.authorizeConnect(request, response, webCtx.webServer.protocol === 'https:', (interactions) => {
-          const apiPeer = webCtx.connection.createPeer({ principal: { kind: 'owner' }, interactions })
+          const apiPeer = webCtx.connection.createPeer({ principal, interactions })
           apiPeers.set(apiPeer.id, apiPeer)
           apiPeer.ctx.effect(() => () => { apiPeers.delete(apiPeer.id) }, 'authentication-token: API credential')
           return apiPeer.id

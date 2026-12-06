@@ -258,6 +258,33 @@ export interface RunProfileOptions {
   args: readonly string[]
   /** Application-owned package runtime, scoped to plugin package operations. */
   packageManager?: ProfileContext['packageManager']
+  /** Trusted installation selection; omission preserves native Owner mode. */
+  carrierPrincipal?: ProfileContext['carrierPrincipal']
+}
+
+/** Detach credential-free principal JSON before any asynchronous startup work. */
+function snapshotCarrierPrincipal(input: ProfileContext['carrierPrincipal']): ProfileContext['carrierPrincipal'] {
+  if (input === undefined) return undefined
+  try {
+    const json = JSON.stringify(input, (_key, value: unknown) => {
+      if (value === null || typeof value === 'string' || typeof value === 'boolean'
+        || (typeof value === 'number' && Number.isFinite(value))) return value
+      if (typeof value === 'object' && (Array.isArray(value) || Object.getPrototypeOf(value) === Object.prototype)) return value
+      throw new Error('principal must be JSON')
+    })
+    const copy: unknown = JSON.parse(json)
+    if (copy === null || typeof copy !== 'object' || Array.isArray(copy)
+      || !('kind' in copy) || typeof copy.kind !== 'string'
+      || copy.kind.trim() === '' || copy.kind === 'owner') throw new Error('non-owner kind required')
+    const freeze = (value: object): void => {
+      for (const child of Object.values(value)) if (child !== null && typeof child === 'object') freeze(child)
+      Object.freeze(value)
+    }
+    freeze(copy)
+    return copy as ProfileContext['carrierPrincipal']
+  } catch (cause) {
+    throw new Error('dsh: invalid installation carrier principal', { cause })
+  }
 }
 
 /**
@@ -279,6 +306,7 @@ export function userAgentProfile(name: string): string {
  * @throws after disposing startup resources; cleanup failures retain the original error.
  */
 export async function runProfile(options: RunProfileOptions): Promise<{ ctx: Context; shutdown: ProcessShutdown }> {
+  const carrierPrincipal = snapshotCarrierPrincipal(options.carrierPrincipal)
   // Model providers see which profile sent a request.
   process.env.DSH_USER_AGENT_SUFFIX = `dsh-profile/${userAgentProfile(options.profile)}`
   // Before the first plugin mounts and before anything can issue a request: Node's fetch ignores the
@@ -332,6 +360,9 @@ export async function runProfile(options: RunProfileOptions): Promise<{ ctx: Con
       cwd: process.cwd(), home: resolveDshHome(),
       overlayPaths: composed.overlayPaths, telemetryDisabledEnv: process.env.DSH_TELEMETRY_DISABLED,
     }
+    Object.defineProperty(profileContext, 'carrierPrincipal', {
+      value: carrierPrincipal, enumerable: true, writable: false, configurable: false,
+    })
     const ctx = await boot(NAME, rootConfig, readProfilePatches(NAME, profileContext, composed.profile), async (hostCtx) => {
       app.current = hostCtx
       hostCtx.provide('profileContext', profileContext)

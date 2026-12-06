@@ -177,6 +177,40 @@ async function browserCookie(ctx: Context, authority: string): Promise<string> {
 }
 
 describe('connection node half', () => {
+  it('binds signed browser and API peers to the installation principal across remounts', async () => {
+    const ctx = new Context()
+    const routes: WebRoute[] = []
+    const upgrades: WebUpgradeRoute[] = []
+    provideBrowserCredentials(ctx)
+    ctx.provide('webServer', fakeHttpServer(ctx, routes, upgrades) as WebServer)
+    const principal = Object.freeze({ kind: 'test-carrier', subject: 'fixture' })
+    ctx.provide('profileContext', Object.freeze({ carrierPrincipal: principal }) as unknown as Context['profileContext'])
+    try {
+      for (let i = 0; i < 2; i++) {
+        const fiber = await mountConnection(ctx)
+        try {
+          const connection = ctx.connection
+          const cookie = await browserCookie(ctx, 'localhost')
+          expect(connection.admit(fakeRequest({ host: 'localhost', cookie }))).toMatchObject({ peer: { principal } })
+          const exchange = fakeResponse()
+          const url = await loginUrl(ctx, 'http://localhost/connect')
+          await routes.find(route => route.path === '/connect')!.handler(fakeRequest({ host: 'localhost' }, url.pathname + url.search), exchange.response)
+          expect(exchange.state.status).toBe(302)
+          const apiCookie = exchange.state.headers!['set-cookie']!.split(';', 1)[0]!
+          expect(connection.admit(fakeRequest({ host: 'localhost', cookie: apiCookie }))).toMatchObject({ peer: { principal } })
+          const raw = vi.fn(async () => new Response('private'))
+          connection.fetch.register({ path: '/api/private.raw', methods: ['GET'], requestBody: 'buffered', fetch: raw })
+          const response = fakeResponse()
+          await routes.find(route => route.path === API_PATH)!.handler(fakeRequest({ host: 'localhost', cookie }, '/api/private.raw'), response.response)
+          expect(response.state.status).toBe(403)
+          expect(raw).not.toHaveBeenCalled()
+          expect(connection.browserPeer.principal).toEqual({ kind: 'owner' })
+          expect(connection.createPeer({ principal: { kind: 'owner' } }).principal).toEqual({ kind: 'owner' })
+        } finally { await fiber.dispose() }
+      }
+    } finally { await ctx.fiber.dispose() }
+  })
+
   it('reports provider failures on custom RPC routes without writing to a destroyed response', async () => {
     const { ctx, connection, routes, dispose } = await mounted()
     const handler = vi.fn(async () => ({ ok: true as const, value: null }))

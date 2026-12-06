@@ -35,6 +35,49 @@ afterEach(() => {
 })
 
 describe('runProfile with an application-owned profile', () => {
+  it('publishes a detached immutable installation carrier principal before mounting', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'dsh-carrier-principal-'))
+    homes.push(home)
+    writeFileSync(join(home, 'package.json'), '{"name":"test-profile","version":"1.0.0"}')
+    vi.stubEnv('DSH_HOME', home)
+    vi.spyOn(process, 'on').mockReturnValue(process)
+    vi.mocked(installProxyFromEnvironment).mockResolvedValue(async () => {})
+    const profile: Profile = { skippedBundles: [], name: 'fixture', dir: home,
+      patchPath: join(home, 'cordis.patch.yml'), patches: [], layers: [] }
+    const options = {
+      environment: createLaunchEnvironmentSnapshot([{ source: 'process' as const, values: { CARRIER_PRINCIPAL: 'owner' } }]),
+      profile: 'fixture', patchFiles: [], args: [],
+      resolvedProfile: { profile, installAnchor: join(home, 'package.json') },
+    }
+    const original = { kind: 'test-carrier', subject: { id: 'fixture' } }
+    const expected = structuredClone(original)
+    const ctx = new Context()
+    ctx.provide('loader', { create: vi.fn() })
+    ctx.provide('hmr', {})
+    vi.mocked(boot).mockImplementation(async (_name, _root, _patches, setup) => {
+      original.subject.id = 'owner'
+      await setup?.(ctx)
+      expect(ctx.profileContext.carrierPrincipal).toEqual(expected)
+      expect(Object.isFrozen(ctx.profileContext.carrierPrincipal)).toBe(true)
+      expect(Object.isFrozen((ctx.profileContext.carrierPrincipal as unknown as typeof original).subject)).toBe(true)
+      expect(Reflect.set(ctx.profileContext, 'carrierPrincipal', { kind: 'owner' })).toBe(false)
+      expect(Reflect.deleteProperty(ctx.profileContext, 'carrierPrincipal')).toBe(false)
+      return ctx
+    })
+    const oldExitCode = process.exitCode
+    try {
+      for (const malformed of [null, {}, { kind: '' }, { kind: 'owner' }, { kind: 'test-carrier', bad: () => true }]) {
+        await expect(runProfile({ ...options, carrierPrincipal: malformed as never })).rejects.toThrow(/carrier principal/i)
+      }
+      expect(boot).not.toHaveBeenCalled()
+      const { shutdown } = await runProfile({ ...options, carrierPrincipal: original as never })
+      await shutdown.shutdown(0)
+    } finally {
+      await ctx.fiber.dispose()
+      process.exitCode = oldExitCode
+    }
+  })
+
   it.each(
     ['composition', 'boot', 'watch', 'cleanup', 'tree-cleanup', 'both-cleanups'] as const,
   )('releases startup resources after a %s failure', async (stage) => {
