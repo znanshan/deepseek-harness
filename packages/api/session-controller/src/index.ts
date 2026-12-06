@@ -406,6 +406,7 @@ export class SessionController extends TypertRemoteService {
     const invocation = this.ctx.invocation
     const principal = principalOf(invocation)
     if (principal === undefined || invocation === undefined) return this.commands.attachment(request)
+    const qualify = this.bindReadAdmission(request.sessionId, { request }, invocation.signal, 'session/attachment', 'session-image-read')
     const refuse = (): never => {
       throw new RemoteError('remote-access/denied', 'Image is unavailable', { action: 'session/attachment', reason: 'no-allow' })
     }
@@ -417,25 +418,30 @@ export class SessionController extends TypertRemoteService {
       }).kind !== 'allow') refuse()
     }
     admit()
-    const visible = await (async () => {
+    using observed = await (async () => {
       try {
         if (this.ctx.sessions.get(request.sessionId) === undefined) {
           const stored = await this.ctx.get('sessionPersistence')?.stat(request.sessionId)
-          if (stored?.formatStatus === 'migration-required' && this.ctx.sessions.get(request.sessionId) === undefined) return false
+          if (stored?.formatStatus === 'migration-required' && this.ctx.sessions.get(request.sessionId) === undefined) return undefined
         }
         admit()
-        using observed = await this.ctx.sessionQuery.observeSession(request.sessionId, {
-          signal: invocation.signal, projectionMode: 'none',
+        return await this.ctx.sessionQuery.observeSession(request.sessionId, {
+          signal: invocation.signal, projectionMode: qualify === undefined ? 'none' : 'all',
         })
-        return hasSessionImage(observed.events, request.attachment)
       } catch {
-        return false
+        return undefined
       }
     })()
     admit()
+    if (observed === undefined || observed.header.id !== request.sessionId) return refuse()
+    let visible: boolean
+    try { visible = hasSessionImage(observed.events, request.attachment) }
+    catch { return refuse() }
     if (!visible) return refuse()
+    qualify?.(observed)
     const value = await this.commands.attachment(request)
     admit()
+    qualify?.(observed)
     return value
   }
 
@@ -582,8 +588,8 @@ export class SessionController extends TypertRemoteService {
 
   private bindReadAdmission(
     id: SessionId, args: Readonly<Record<string, unknown>>, signal: AbortSignal,
-    action: 'session/page' | 'session/events' | 'session/projections' | 'session/state' | 'session/observeEvent' | 'session/observeProjections' | 'session/observeState' | 'session/wait',
-    kind: 'session-history-page' | 'session-projection-read' | 'session-state-read' | 'session-event-opening' | 'session-projection-opening' | 'session-wait-output',
+    action: 'session/page' | 'session/events' | 'session/projections' | 'session/state' | 'session/observeEvent' | 'session/observeProjections' | 'session/observeState' | 'session/wait' | 'session/attachment',
+    kind: 'session-history-page' | 'session-projection-read' | 'session-state-read' | 'session-event-opening' | 'session-projection-opening' | 'session-wait-output' | 'session-image-read',
   ): ((observation: SessionObservation | undefined) => void) | undefined {
     const admit = this.ctx.remoteAccess.bindObservedAdmission({ kind: 'session', id }, args, signal)
     if (admit === undefined) return undefined

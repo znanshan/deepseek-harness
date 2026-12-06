@@ -86,7 +86,7 @@ Client 的首次 `follow`、重连首屏与 `loadOlder()` 至少请求 50 条以
 
 队列编辑仅允许用非空文本替换待处理内容。
 
-`session.attachment` 接收 `{ sessionId, attachment: ImageAttachmentRef }`。连接身份认证与 Gateway 权限检查仍适用。对非 owner，活动或冷态 Session 的精确 Observation 必须在类型化消息 content 或持久 Inbox 插入中含有所请求的图片固有引用。Fork 继承事件视为同一日志中的普通引用；任意 JSON、工具参数与不透明 meta 不构成授权事实。未知 Session、未引用图片以及需要迁移的旧日志均拒绝，不激活 Agent。在存储读取前及返回字节前重新检查准入。Owner 与可信 Host 保留直接调用 `AttachmentStore.readImage()` 的行为。存储层按真实字节校验 ID、媒体类型、长度、宽度及高度；可选 `name` 与 `originalDimensions` 仍属显示元数据。Client 的历史图片缓存按 Session 和附件 ID 保留结果与浏览器 URL。
+`session.attachment` 接收 `{ sessionId, attachment: ImageAttachmentRef }`。连接身份认证与 Gateway 权限检查仍适用。对非 owner，活动或冷态 Session 的精确 Observation 必须在类型化消息 content 或持久 Inbox 插入中含有所请求的图片固有引用。Fork 继承事件视为同一日志中的普通引用；任意 JSON、工具参数与不透明 meta 不构成授权事实。未知 Session、未引用图片以及需要迁移的旧日志均拒绝，不激活 Agent。在存储读取前及返回字节前重新检查准入。使用实际效果资格检查的策略还必须在两个边界允许同一份保留的 Observation（含 Projection 基线）上的 `session-image-read` 效果。Owner 与可信 Host 保留直接调用 `AttachmentStore.readImage()` 的行为。存储层按真实字节校验 ID、媒体类型、长度、宽度及高度；可选 `name` 与 `originalDimensions` 仍属显示元数据。Client 的历史图片缓存按 Session 和附件 ID 保留结果与浏览器 URL。
 
 本控制器通过 `ctx.plugin` 组合 `ArchivedSessionGate`：在 Agent 注册表、Session store 与 Workspace 注册表就绪后加载，随控制器一起释放。它的 `agent/pre-step` 监听器会拒绝为已归档会话或其子代理子孙——沿可用的 Session header 读取，从不包括 fork——提出的步骤，因此迟到的唤醒投递会让该回合以 `blocked` 收口而不发出模型请求；取消归档即为整条血缘解除门禁。Subagent runtime 另行检查保留的创建祖先，覆盖中间创建者已离线的托管后代。已归档会话仍在跑的工作由各自的 owner 通过 Workspace 注册表的归档准入（[接缝](../../workspace/workspace/README.zh.md)）报告与停止：运行中的回合由 [Agent 注册表](../../core/agent/README.zh.md)负责，所属任务由[任务注册表接缝](../../jobs/jobs/README.zh.md)负责，子代理子孙由 [Subagent](../../subagent/subagent/README.zh.md) runtime 负责，提醒由 [Schedule](../../schedule/schedule/README.zh.md) 插件负责；本控制器自己不报告任何内容。
 
