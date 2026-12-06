@@ -64,7 +64,7 @@ type Phase =
     turn: number
     step: number
     wakeRequested: boolean
-    claimed: Set<MessageId> | undefined
+    claimed: UserMessage[] | undefined
   }
 
 type StepEndReason = Extract<TurnEndReason, { kind: 'completed' | 'max-tokens' }>
@@ -206,13 +206,19 @@ export class ReactLoopAgent implements Agent {
     }
   }
 
+  observeClaimedTurn(): { readonly turn: number; readonly messages: readonly UserMessage[] } | undefined {
+    const phase = this.phase
+    if (phase.kind !== 'running' || phase.abort.signal.aborted || !phase.claimed?.length) return undefined
+    return deepFreeze({ turn: phase.turn, messages: structuredClone(phase.claimed) })
+  }
+
   cancelClaimed(turn: number, messageIds: readonly MessageId[], cause: AgentCancelCause): boolean {
     const phase = this.phase
     if (phase.kind !== 'running' || phase.turn !== turn || phase.abort.signal.aborted) return false
     const claimed = phase.claimed
-    if (claimed === undefined || claimed.size === 0 || claimed.size !== messageIds.length) return false
+    if (claimed === undefined || claimed.length === 0 || claimed.length !== messageIds.length) return false
     const expected = new Set(messageIds)
-    if (expected.size !== claimed.size || !messageIds.every(id => claimed.has(id))) return false
+    if (expected.size !== claimed.length || !claimed.every(message => expected.delete(message.id))) return false
     // An explicitly canceled claim must not be restored as unopened work.
     this.inbox.discardClaims()
     if (this.inbox.hasPending) phase.wakeRequested = true
@@ -313,12 +319,12 @@ export class ReactLoopAgent implements Agent {
     if (this.phase.kind !== 'running') throw new Error(`agent "${this.id}": pre-step outside running phase`)
     const signal = this.phase.abort.signal
     const phase = this.phase
-    const turnClaims = phase.claimed ?? new Set<MessageId>()
+    const turnClaims = phase.claimed ?? []
     // Claim notifications may call back before the full batch has been determined.
     phase.claimed = undefined
     const queued = this.inbox.claim(target, position.turn)
     const claimed = continuation.length === 0 ? queued : [...continuation, ...queued]
-    for (const message of claimed) turnClaims.add(message.id)
+    turnClaims.push(...claimed)
     phase.claimed = turnClaims
     const selection = this.model.current()
     if (selection === undefined) {

@@ -59,7 +59,7 @@ await handle.dispose()   // stops the loop, unregisters, removes the session, un
 
 ### 驱动 agent 的对话
 
-句柄的方法把带标识的 user 角色消息路由进 agent 的收件箱。`followup()` 排队一条普通的下一个轮次提示词并唤醒驱动器；`steer()` 提交下一步输入并唤醒它；`inject()` 添加面向模型的上下文但不唤醒驱动器，因此它落在下一个被接纳的步骤中。`cancel(cause)` 中止当前活动，并在未设置 `keepInbox` 时清除待处理工作；`whenIdle()` 会在整个 agent 达到完全停稳后完成。取消期间的队列写入失败仍会中止当前工作，并把错误传给调用方。原生 Agent 还提供可选的 `cancelClaimed(turn, messageIds, cause)`：仅当轮次与完整、非空且无重复的累计 claim 集合完全匹配时中止，丢弃该 claim 而不归还收件箱，并保留、唤醒其他待处理输入。
+句柄的方法把带标识的 user 角色消息路由进 agent 的收件箱。`followup()` 排队一条普通的下一个轮次提示词并唤醒驱动器；`steer()` 提交下一步输入并唤醒它；`inject()` 添加面向模型的上下文但不唤醒驱动器，因此它落在下一个被接纳的步骤中。`cancel(cause)` 中止当前活动，并在未设置 `keepInbox` 时清除待处理工作；`whenIdle()` 会在整个 agent 达到完全停稳后完成。取消期间的队列写入失败仍会中止当前工作，并把错误传给调用方。原生 Agent 还提供可选的 `cancelClaimed(turn, messageIds, cause)`：仅当轮次与完整、非空且无重复的累计 claim 集合完全匹配时中止，丢弃该 claim 而不归还收件箱，并保留、唤醒其他待处理输入。可信调用方可通过可选的 `observeClaimedTurn()` 获取当前轮次完整累计输入的独立深度冻结快照；claim 尚未完整、已中止或已结清时返回 `undefined`。观察不授予取消权限。
 
 ```text
 handle.agent.followup({
