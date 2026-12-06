@@ -122,6 +122,8 @@ The Session Header owns its trailing More button and renders the shared `context
 
 View selection is deterministic: a registered persisted selection wins, otherwise registered `chat` wins, otherwise no View renders. It never chooses the first registered View. Shell phase combines Session lifecycle with the active-target set; no target-specific snapshot is read by the shell.
 
+Per-Session draft and View preferences have independent persistence writes: stale View instances cannot overwrite a newer draft, and draft writes cannot overwrite newer View preferences. A legacy combined record supplies the View until its first independent write. Malformed or unreadable new View records do not fall back. Structured focus requests retain their kind tag. Competing draft writers and original-submission local settlement are separate contracts.
+
 The shell reads the persisted View preference before rendering when a Session first binds or a cached Session becomes current, activates the registered preferred View or Chat fallback, and activates later tab or focus selections before committing them to the store. A blank Session still omits the `conversation.view` slot; no unselected target is activated.
 
 Until the user drags a width, the main transcript is 64% of the Conversation body wide, from 680px up to 880px; an embedded transcript is the body width less 32px, up to 880px. Beside the main transcript, the composer card is 32px wider than the transcript.

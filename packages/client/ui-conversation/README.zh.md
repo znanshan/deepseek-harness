@@ -122,6 +122,8 @@ Session Header 持有末尾的更多按钮，在 utility 贡献之后渲染共�
 
 View 选择规则固定：有效且已注册的持久化选择优先，其次是已注册的 `chat`，否则不渲染 View；绝不选择第一个已注册 View。Shell phase 只组合 Session lifecycle 与 active-target set，不读取任何 target-specific 快照。
 
+逐 Session 草稿与 View 偏好独立持久化写入：过期 View 实例不能覆盖较新的草稿，草稿写入不能覆盖较新的 View 偏好。旧合并记录在 View 首次独立写入前提供偏好，新 View 记录损坏或无法读取时不回退。结构化 focus 请求保留 kind 标签。多个草稿写者的协调与原提交本地结算属于独立合同。
+
 Session 首次绑定或缓存的 Session 成为 current 时，shell 会在渲染前读取持久化 View 偏好，激活已注册的偏好 View 或 Chat fallback，并在后续 tab 或 focus 选择写入 store 前先激活对应 target。blank Session 仍不渲染 `conversation.view` slot；未选中的 target 不会激活。
 
 用户拖动调整宽度之前，主 transcript 宽度为 Conversation 主体宽度的 64%，范围 680px 到 880px；嵌入式 transcript 为主体宽度减 32px，最多 880px。主 transcript 下方的输入框卡片比 transcript 宽 32px。

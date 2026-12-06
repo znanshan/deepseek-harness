@@ -6,6 +6,7 @@ import type { DraftInput, DraftSnapshot } from './contract/draft-editor.ts'
 import { parseStoredDraft } from './draft.ts'
 
 const CONVERSATION_STORE_KEY = 'dsh.conversation'
+const CONVERSATION_VIEW_KEY = 'dsh.conversation-view'
 
 /** Declared write set for the Conversation shell. */
 type ConversationActions = {
@@ -15,14 +16,41 @@ type ConversationActions = {
   completeViewRequest: (draft: ConversationStoreState) => void
 }
 
+function scopedKey(base: string, scopeKey?: string): string {
+  return scopeKey === undefined ? base : `${base}.${scopeKey}`
+}
+
+/** Only absence permits legacy fallback; malformed or unreadable records do not. */
+function readRecord(key: string): Record<string, unknown> | undefined {
+  try {
+    if (typeof localStorage === 'undefined') return undefined
+    const raw = localStorage.getItem(key)
+    if (raw === null) return undefined
+    const value: unknown = JSON.parse(raw)
+    return typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : {}
+  } catch { return {} }
+}
+
+function viewState(record: Record<string, unknown> | undefined): Pick<ConversationStoreState, 'view' | 'viewRequest'> {
+  return {
+    view: typeof record?.view === 'string' ? record.view : null,
+    viewRequest: restoredViewRequest(record?.viewRequest),
+  }
+}
+
+function writeRecord(key: string, value: object): void {
+  try {
+    if (typeof localStorage !== 'undefined') localStorage.setItem(key, JSON.stringify(value))
+  } catch (error) { console.error(`conversation store '${key}' persistence failed:`, error) }
+}
+
 /**
- * Declare per-session draft persistence and View selection.
+ * Declare per-session draft persistence and View selection with independent physical writes.
  * @returns the store handle.
  */
 export function createConversationStore(): EngineStoreHandle<ConversationStoreState, ConversationActions> {
-  return defineStore({
+  const handle = defineStore({
     init: (): ConversationStoreState => ({ draft: '', view: null, viewRequest: null }),
-    persist: CONVERSATION_STORE_KEY,
     actions: {
       setDraft: (d, text: DraftInput) => { d.draft = text },
       setView: (d, view: string) => { d.view = view },
@@ -33,6 +61,39 @@ export function createConversationStore(): EngineStoreHandle<ConversationStoreSt
       completeViewRequest: (d) => { d.viewRequest = null },
     },
   })
+  return {
+    spec: { ...handle.spec, persist: CONVERSATION_STORE_KEY },
+    create(scopeKey) {
+      const draftKey = scopedKey(CONVERSATION_STORE_KEY, scopeKey)
+      const viewKey = scopedKey(CONVERSATION_VIEW_KEY, scopeKey)
+      const legacy = readRecord(draftKey)
+      const parsed = parseStoredDraft(legacy?.draft)
+      const instance = handle.create(scopeKey)
+      instance.store.set({ draft: parsed === undefined ? '' : typeof legacy?.draft === 'string' ? legacy.draft : parsed,
+        ...viewState(readRecord(viewKey) ?? legacy) })
+      const persistView = (): void => {
+        const { view, viewRequest } = instance.getSnapshot()
+        writeRecord(viewKey, { view, viewRequest })
+      }
+      return {
+        ...instance,
+        actions: {
+          setDraft: (text) => {
+            instance.actions.setDraft(text)
+            writeRecord(draftKey, { ...viewState(readRecord(draftKey)), draft: instance.getSnapshot().draft })
+          },
+          setView: (view) => { instance.actions.setView(view); persistView() },
+          openView: (view, focus) => { instance.actions.openView(view, focus); persistView() },
+          completeViewRequest: () => { instance.actions.completeViewRequest(); persistView() },
+        },
+        clearPersisted: () => {
+          for (const key of [draftKey, viewKey]) {
+            try { if (typeof localStorage !== 'undefined') localStorage.removeItem(key) } catch { /* best-effort cleanup */ }
+          }
+        },
+      }
+    },
+  }
 }
 
 /**
@@ -57,18 +118,7 @@ export function restoredViewRequest(request: unknown): ConversationViewRequest |
  * @returns saved semantic content, or an empty document when storage is absent or invalid.
  */
 export function readConversationDraft(sessionId: SessionId): DraftSnapshot {
-  const empty: DraftSnapshot = { text: '', references: [] }
-  if (typeof localStorage === 'undefined') return empty
-  try {
-    const raw = localStorage.getItem(`${CONVERSATION_STORE_KEY}.${sessionId}`)
-    if (raw === null) return empty
-    const stored: unknown = JSON.parse(raw)
-    if (typeof stored !== 'object' || stored === null || !('draft' in stored)) return empty
-    return parseStoredDraft(stored.draft) ?? empty
-  } catch (_error: unknown) {
-    // Unavailable browser storage or malformed JSON has no usable saved draft.
-    return empty
-  }
+  return parseStoredDraft(readRecord(scopedKey(CONVERSATION_STORE_KEY, sessionId))?.draft) ?? { text: '', references: [] }
 }
 
 /**
@@ -77,14 +127,5 @@ export function readConversationDraft(sessionId: SessionId): DraftSnapshot {
  * @returns the preferred View id, or null when storage has no usable value.
  */
 export function readConversationViewPreference(sessionId: SessionId): string | null {
-  if (typeof localStorage === 'undefined') return null
-  try {
-    const raw = localStorage.getItem(`${CONVERSATION_STORE_KEY}.${sessionId}`)
-    if (raw === null) return null
-    const stored: unknown = JSON.parse(raw)
-    if (typeof stored !== 'object' || stored === null || !('view' in stored)) return null
-    return typeof stored.view === 'string' ? stored.view : null
-  } catch {
-    return null
-  }
+  return viewState(readRecord(scopedKey(CONVERSATION_VIEW_KEY, sessionId)) ?? readRecord(scopedKey(CONVERSATION_STORE_KEY, sessionId))).view
 }
