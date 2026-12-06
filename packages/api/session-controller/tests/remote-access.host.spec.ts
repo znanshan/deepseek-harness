@@ -192,8 +192,9 @@ describe('Session Controller access', () => {
     const { ctx, shared, hidden } = await harness()
     await ctx.plugin(TypertGatewayService)
     shared.inbox.append('next-turn', message('pending text'))
-    const input = shared.inbox.nextTurn[0]!
+    let input = shared.inbox.nextTurn[0]!
     let allow = false
+    let allowRemove = false
     let checks = 0
     const seen: string[] = []
     ctx.remoteAccess.registerPolicy('test-guest', {
@@ -204,12 +205,14 @@ describe('Session Controller access', () => {
         resource: { kind: 'session' as const, id },
       })),
       qualifyCall: async () => ({ kind: 'allow' }),
-      qualifyObserved: (_request, effect) => {
+      qualifyObserved: (request, effect) => {
         const cut = effect as { kind: string; session?: Agent['session']; agent?: Agent; message?: ReturnType<typeof message> }
         seen.push(cut.kind)
         checks++
         const session = cut.session ?? cut.agent?.session
-        return allow && session === shared.session && (cut.kind !== 'session-queue' || cut.message === input)
+        const action = (request.args as { request?: { action?: { kind?: string } } }).request?.action?.kind
+        return allow && session === shared.session && (cut.kind !== 'session-queue'
+          || (cut.message === input && (action !== 'remove' || allowRemove)))
           ? { kind: 'allow' } : { kind: 'deny', reason: 'no-allow' }
       },
     })
@@ -233,8 +236,16 @@ describe('Session Controller access', () => {
     expect(seen).toEqual(expect.arrayContaining(['session-prompt', 'session-rename', 'session-queue', 'session-cancel', 'session-model']))
     allow = true
     await expect(queue({ kind: 'remove' })).rejects.toMatchObject({ code: 'remote-access/denied' })
+    await expect(queue({ kind: 'steer' })).rejects.toMatchObject({ code: 'remote-access/denied' })
     await expect(queue({ kind: 'edit', content: [{ type: 'text', text: 'edited text' }] })).resolves.toEqual({ accepted: true })
     expect(shared.inbox.nextTurn.find(item => item.id === input.id)?.content).toEqual([{ type: 'text', text: 'edited text' }])
+    input = shared.inbox.nextTurn.find(item => item.id === input.id)!
+    shared.inbox.append('next-turn', message('other pending text'))
+    const other = shared.inbox.nextTurn.find(item => item.id !== input.id)!
+    allowRemove = true
+    await expect(queue({ kind: 'remove' })).resolves.toEqual({ accepted: true })
+    expect(shared.inbox.nextTurn).toEqual([other])
+    await expect(queue({ kind: 'remove' })).rejects.toMatchObject({ code: 'remote-access/denied' })
     const admit = ctx.attachments.admitPromptContent.bind(ctx.attachments)
     const entered = Promise.withResolvers<undefined>()
     const release = Promise.withResolvers<undefined>()

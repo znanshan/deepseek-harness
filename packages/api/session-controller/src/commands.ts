@@ -765,7 +765,9 @@ export class SessionCommandController {
    * @returns acknowledgement that the queue mutation was applied.
    */
   async updateQueue(request: SessionUpdateQueueRequest, admit?: CommandAdmission): Promise<SessionUpdateQueueValue> {
-    if (admit !== undefined && request.action.kind !== 'edit') return this.commandDenied('session/updateQueue')
+    if (admit !== undefined && request.action.kind !== 'edit' && request.action.kind !== 'remove') {
+      return this.commandDenied('session/updateQueue')
+    }
     if (request.action.kind === 'edit') {
       // oxlint-disable-next-line typescript/no-unnecessary-condition -- Remote callers can submit untyped JSON.
       if (request.action.content.some(block => block.type !== 'text')) {
