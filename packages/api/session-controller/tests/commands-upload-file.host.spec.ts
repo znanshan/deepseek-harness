@@ -539,6 +539,65 @@ describe('Session file uploads', () => {
     expect(second.uploads.resolve(second.agent, abandoned.receiptId)).toBeUndefined()
   })
 
+  it.each(['text', 'mode', 'timezone', 'retry', 'principal'] as const)('refuses an occupied request key with changed %s', async (change) => {
+    const { controller, agent, followup } = await uploadHarness()
+    const request = promptRequest([{ type: 'text', text: 'original' }])
+    await controller.prompt(request, USER_SOURCE)
+    const before = agent.session.snapshotEvents()
+    const altered = change === 'text' ? { ...request, content: [{ type: 'text' as const, text: 'different' }] }
+      : change === 'mode' ? { ...request, mode: 'steer' as const }
+        : change === 'retry' ? { ...request, content: [] } : request
+    const source = change === 'retry' ? { ...USER_SOURCE, kind: 'retry' as const } as MessageSource
+      : change === 'timezone' ? { ...USER_SOURCE, clientTimeZone: 'UTC' }
+        : change === 'principal' ? { ...USER_SOURCE, principal: { kind: 'test-guest', guest: 'other' } } as MessageSource : USER_SOURCE
+    await expect(controller.prompt(altered, source)).rejects.toMatchObject({ code: 'session/request-conflict' })
+    expect(agent.session.snapshotEvents()).toEqual(before)
+    expect(followup).toHaveBeenCalledOnce()
+    await expect(controller.prompt(request, USER_SOURCE)).resolves.toEqual({ accepted: true })
+  })
+
+  it('retains original wire identity after queue edit and retirement of an attachment receipt', async () => {
+    const { controller, uploads, agent, followup } = await uploadHarness()
+    const text = promptRequest([{ type: 'text', text: 'original' }])
+    await controller.prompt(text, USER_SOURCE)
+    const messageId = agent.inbox.nextTurn[0]!.id
+    await controller.updateQueue({ sessionId: agent.id, itemId: messageId, action: {
+      kind: 'edit', content: [{ type: 'text', text: 'edited' }],
+    } })
+    const before = agent.session.snapshotEvents()
+    await expect(controller.prompt(text, USER_SOURCE)).resolves.toEqual({ accepted: true })
+    await expect(controller.prompt(promptRequest([{ type: 'text', text: 'edited' }]), USER_SOURCE))
+      .rejects.toMatchObject({ code: 'session/request-conflict' })
+    expect(agent.inbox.nextTurn[0]!.id).toBe(messageId)
+    expect(agent.session.snapshotEvents()).toEqual(before)
+    const file = await uploads.upload(agent, { data: 'AAAA', name: 'first' }, new AbortController().signal)
+    const other = await uploads.upload(agent, { data: 'AQID', name: 'second' }, new AbortController().signal)
+    const requestId = 'req-file' as SessionRequestId
+    const source: MessageSource = { kind: 'user', rpcId: requestId }
+    const request = { ...promptRequest([{ type: 'file', receiptId: file.receiptId }]), requestId }
+    await controller.prompt(request, source)
+    uploads.retirePrompt(agent, requestId)
+    const fileBefore = agent.session.snapshotEvents()
+    await expect(controller.prompt(request, source)).resolves.toEqual({ accepted: true })
+    await expect(controller.prompt({ ...request, content: [{ type: 'file', receiptId: other.receiptId }] }, source))
+      .rejects.toMatchObject({ code: 'session/request-conflict' })
+    expect(agent.session.snapshotEvents()).toEqual(fileBefore)
+    expect(followup).toHaveBeenCalledTimes(2)
+  })
+
+  it('refuses two distinct first insertions with one request key', async () => {
+    const { controller, agent, followup } = await uploadHarness()
+    const request = promptRequest([{ type: 'text', text: 'once' }])
+    await controller.prompt(request, USER_SOURCE)
+    const first = agent.inbox.nextTurn[0]!
+    const duplicate = createUserMessage({ content: first.content, source: first.source })
+    agent.session.append('agent/inbox/spliced', { target: 'next-turn', start: 1, inserted: [duplicate] })
+    const before = agent.session.snapshotEvents()
+    await expect(controller.prompt(request, USER_SOURCE)).rejects.toMatchObject({ code: 'session/request-unknown' })
+    expect(agent.session.snapshotEvents()).toEqual(before)
+    expect(followup).toHaveBeenCalledOnce()
+  })
+
   it('deduplicates a retried rpcId already present in the Agent inbox', async () => {
     const { controller, followup } = await uploadHarness()
     const request = promptRequest([{ type: 'text', text: 'once' }])
@@ -581,12 +640,13 @@ describe('Session file uploads', () => {
     expect(agent.inbox.nextTurn[0]?.id).not.toBe(message.id)
   })
 
-  it('recovers acceptance from an insertion already removed before the first retry lookup', async () => {
+  it('refuses to confirm a legacy insertion already removed without original proof', async () => {
     const { controller, agent, followup } = await uploadHarness()
     const message = createUserMessage({ content: [{ type: 'text', text: 'accepted' }], source: USER_SOURCE })
     agent.session.append('agent/inbox/spliced', { target: 'next-turn', start: 0, inserted: [message] })
     agent.session.append('agent/inbox/spliced', { target: 'next-turn', start: 0, removedCount: 1, inserted: [], outcome: 'canceled' })
-    await expect(controller.prompt(promptRequest([{ type: 'text', text: 'retry' }]), USER_SOURCE)).resolves.toEqual({ accepted: true })
+    await expect(controller.prompt(promptRequest([{ type: 'text', text: 'retry' }]), USER_SOURCE))
+      .rejects.toMatchObject({ code: 'session/request-unknown' })
     expect(followup).not.toHaveBeenCalled()
   })
 
@@ -613,6 +673,30 @@ describe('Session file uploads', () => {
     expect(followup).toHaveBeenCalledTimes(mode === 'queue' ? 1 : 0)
     expect(agent.inbox.nextTurn).toHaveLength(mode === 'queue' ? 1 : 0)
     expect(agent.inbox.nextStep).toHaveLength(mode === 'steer' ? 1 : 0)
+  })
+
+  it.each(['success', 'failure'] as const)('refuses a concurrent changed wire after preparation %s', async (outcome) => {
+    const { ctx, controller, agent, followup } = await uploadHarness()
+    const entered = Promise.withResolvers<undefined>()
+    const release = Promise.withResolvers<undefined>()
+    const admit = ctx.attachments.admitPromptContent.bind(ctx.attachments)
+    vi.spyOn(ctx.attachments, 'admitPromptContent').mockImplementationOnce(async (content) => {
+      entered.resolve(undefined)
+      await release.promise
+      if (outcome === 'failure') throw new Error('preparation failed')
+      return admit(content)
+    })
+    const losing = controller.prompt(promptRequest([{ type: 'text', text: 'loser' }]), USER_SOURCE)
+    const settled = losing.catch((error: unknown) => error)
+    onTestFinished(async () => { release.resolve(undefined); await settled })
+    await entered.promise
+    const winning = promptRequest([{ type: 'text', text: 'winner' }])
+    await controller.prompt(winning, USER_SOURCE)
+    const before = agent.session.snapshotEvents()
+    release.resolve(undefined)
+    expect(await settled).toMatchObject({ code: 'session/request-conflict' })
+    expect(agent.session.snapshotEvents()).toEqual(before)
+    expect(followup).toHaveBeenCalledOnce()
   })
 
   it('skips image preparation for a serialized retry already accepted', async () => {
@@ -654,7 +738,7 @@ describe('Session file uploads', () => {
     expect(followup).toHaveBeenCalledOnce()
   })
 
-  it('deduplicates a retried rpcId already present in the durable log', async () => {
+  it('refuses to confirm a legacy rpcId in the durable log without original proof', async () => {
     const { controller, agent, followup } = await uploadHarness()
     const request = promptRequest([{ type: 'text', text: 'once' }])
     agent.session.append('turn/start', { turn: 1 })
@@ -667,7 +751,7 @@ describe('Session file uploads', () => {
       source: { kind: 'user', rpcId: request.requestId },
     }), { surfaceOp: 'append' })
 
-    await expect(controller.prompt(request, USER_SOURCE)).resolves.toEqual({ accepted: true })
+    await expect(controller.prompt(request, USER_SOURCE)).rejects.toMatchObject({ code: 'session/request-unknown' })
     expect(followup).not.toHaveBeenCalled()
   })
 
@@ -698,7 +782,7 @@ describe('Session file uploads', () => {
         { type: 'image', mediaType: 'image/png', data: 'AAAA' },
       ]),
       requestId: 'req-2' as SessionRequestId,
-    }, USER_SOURCE)
+    }, { kind: 'user', rpcId: 'req-2' as SessionRequestId })
     await vi.waitFor(() => { expect(saveImages).toHaveBeenCalledOnce() })
     uploads.retirePrompt(agent, 'req-1')
     admitted.resolve([{
@@ -717,7 +801,7 @@ describe('Session file uploads', () => {
     await expect(controller.prompt({
       ...promptRequest([{ type: 'file', receiptId: receipt.receiptId }]),
       requestId: 'req-2' as SessionRequestId,
-    }, USER_SOURCE)).rejects.toMatchObject({ code: 'session/agent-busy' })
+    }, { kind: 'user', rpcId: 'req-2' as SessionRequestId })).rejects.toMatchObject({ code: 'session/agent-busy' })
     uploads.retirePrompt(agent, 'req-1')
     expect(uploads.resolve(agent, receipt.receiptId)).toBeUndefined()
   })

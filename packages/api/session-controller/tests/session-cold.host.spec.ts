@@ -800,7 +800,10 @@ describe('subagent ownership fence', () => {
     })
     await expect(remote.prompt(zonedRequest)).resolves.toMatchObject({ ok: true })
     expect(followup).toHaveBeenNthCalledWith(1, expect.objectContaining({
-      source: { kind: 'user', rpcId: zonedRequest.requestId, clientTimeZone: canonical },
+      source: {
+        kind: 'user', rpcId: zonedRequest.requestId, clientTimeZone: canonical,
+        requestProof: expect.stringMatching(/^v1:[a-f0-9]{64}$/) as string,
+      },
     }))
 
     const utcRequest = promptRequest({
@@ -811,7 +814,10 @@ describe('subagent ownership fence', () => {
     })
     await expect(remote.prompt(utcRequest)).resolves.toMatchObject({ ok: true })
     expect(followup).toHaveBeenNthCalledWith(2, expect.objectContaining({
-      source: { kind: 'user', rpcId: utcRequest.requestId, clientTimeZone: 'UTC' },
+      source: {
+        kind: 'user', rpcId: utcRequest.requestId, clientTimeZone: 'UTC',
+        requestProof: expect.stringMatching(/^v1:[a-f0-9]{64}$/) as string,
+      },
     }))
 
     const unzonedRequest = promptRequest({
@@ -821,7 +827,7 @@ describe('subagent ownership fence', () => {
     })
     await expect(remote.prompt(unzonedRequest)).resolves.toMatchObject({ ok: true })
     expect(followup).toHaveBeenNthCalledWith(3, expect.objectContaining({
-      source: { kind: 'user', rpcId: unzonedRequest.requestId },
+      source: { kind: 'user', rpcId: unzonedRequest.requestId, requestProof: expect.stringMatching(/^v1:[a-f0-9]{64}$/) as string },
     }))
 
     for (const clientTimeZone of ['', ' UTC', 'CST', 'Not/A_Real_Zone']) {

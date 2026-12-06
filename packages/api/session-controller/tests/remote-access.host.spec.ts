@@ -652,8 +652,8 @@ describe('Session Controller access', () => {
       .flatMap(event => event.type === 'agent/inbox/spliced' ? event.data.inserted.map(item => item.source) : [])
       .filter((source, index, all) => all.findIndex(other => JSON.stringify(other) === JSON.stringify(source)) === index)
     expect(logged).toEqual([
-      { kind: 'user', rpcId: 'guest-1', principal: GUEST },
-      { kind: 'user', rpcId: 'owner-1' },
+      { kind: 'user', rpcId: 'guest-1', principal: GUEST, requestProof: expect.stringMatching(/^v1:[a-f0-9]{64}$/) as string },
+      { kind: 'user', rpcId: 'owner-1', requestProof: expect.stringMatching(/^v1:[a-f0-9]{64}$/) as string },
     ])
   })
 
