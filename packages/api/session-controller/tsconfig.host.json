@@ -15,6 +15,7 @@
     "src/assistant-stream.ts",
     "src/catalog.ts",
     "src/commands.ts",
+    "src/prompt-proof.ts",
     "src/control.ts",
     "src/history.ts",
     "src/history/controller.ts",

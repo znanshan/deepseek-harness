@@ -24,6 +24,7 @@ import type { Session, SessionEvent, SessionHeader, SessionId, UserMessage } fro
 import { SessionQueryError, type SessionObservation } from '@deepseek-ai/dsh-session-query'
 import { SessionTitleInvalidError } from '@deepseek-ai/dsh-session-title'
 import { assertNever } from '@deepseek-ai/dsh-util-values'
+import { promptProofInput } from './prompt-proof.ts'
 import { RemoteError, remoteErrorOf, type RemoteAccessResource } from '@deepseek-ai/dsh-typert-protocol'
 import type { Workspace } from '@deepseek-ai/dsh-workspace'
 import {
@@ -122,17 +123,7 @@ function latestCompletedPrefixBoundary(events: readonly SessionEvent[]): Session
 
 /** Versioned original ordered wire intent, before receipt resolution or editing. */
 function promptRequestProof(request: SessionPromptRequest): string {
-  const parts = request.content.map((part) => {
-    switch (part.type) {
-      case 'text': return ['text', part.text]
-      case 'file': return ['file', part.receiptId]
-      case 'image': return ['image', part.mediaType, part.data, part.name ?? null]
-      default: return assertNever(part, 'prompt content')
-    }
-  })
-  return 'v1:' + createHash('sha256').update(JSON.stringify([
-    request.sessionId, request.requestId, request.mode, parts,
-  ])).digest('hex')
+  return 'v1:' + createHash('sha256').update(promptProofInput(request)).digest('hex')
 }
 
 /** Implements Session business commands delegated by the Session Controller Remote service. */

@@ -12,7 +12,7 @@ import type { MessageId } from '@deepseek-ai/dsh-llm/types'
 import type { SessionId, SessionSeq } from '@deepseek-ai/dsh-session/types'
 import type { RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
 import type { ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
-import type { PromptContentPart, QueueAction, SessionRequestId } from '../../types.ts'
+import type { PromptContentPart, QueueAction, SessionRequestId, SessionPromptValue } from '../../types.ts'
 import type { PendingSubmissionAttachment, SessionSnapshot } from './snapshot.ts'
 
 /**
@@ -39,8 +39,10 @@ export interface BeginSubmissionInput {
   /**
    * Called on a successful prompt RPC receipt, independently of echo retirement.
    * An Inbox observation can publish the echo but cannot settle the submission.
+   * Return false (or reject) to retain a browser intent when local settlement
+   * could not be confirmed. Async settlement is awaited before intent cleanup.
    */
-  readonly onAccept?: () => void
+  readonly onAccept?: (receipt: SessionPromptValue) => boolean | void | Promise<boolean>
   /** Settlement callback fired exactly once when the echo retires. */
   readonly onRetire?: (retirement: PendingSubmissionRetirement) => void
 }
