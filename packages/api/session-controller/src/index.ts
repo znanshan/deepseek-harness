@@ -8,7 +8,7 @@ import type {} from '@deepseek-ai/dsh-client-file-upload'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-session-projection-cache'
 import type { SessionObservation } from '@deepseek-ai/dsh-session-query'
-import { Remote, RemoteError, TypertRemoteService, principalOf } from '@deepseek-ai/dsh-typert-protocol'
+import { Remote, RemoteError, TypertRemoteService, principalOf, remoteErrorOf, type RemoteAccessResource } from '@deepseek-ai/dsh-typert-protocol'
 import { canonicalClientTimeZone } from '@deepseek-ai/dsh-util-time'
 import { assertNever } from '@deepseek-ai/dsh-util-values'
 import type {} from '@deepseek-ai/dsh-api-remote-access'
@@ -246,8 +246,35 @@ export class SessionController extends TypertRemoteService {
    * @returns the created or reused Session identity and its preset when configured.
    */
   @Remote('create')
-  create(request: SessionCreateRequest): Promise<SessionCreateValue> {
-    return this.commands.create(request)
+  async create(request: SessionCreateRequest): Promise<SessionCreateValue> {
+    const invocation = this.ctx.invocation
+    const principal = principalOf(invocation)
+    if (principal === undefined || invocation === undefined) return this.commands.create(request)
+    const refuse = (): never => {
+      throw new RemoteError('remote-access/denied', 'Session creation is unavailable', { action: 'session/create', reason: 'no-allow' })
+    }
+    const admit = (resource: RemoteAccessResource): void => {
+      if (this.ctx.remoteAccess.decide({
+        principal, action: 'session/create', resources: [resource], args: invocation.request.args,
+      }).kind !== 'allow') refuse()
+    }
+    // Pin the default before resolution or any asynchronous command effect.
+    const preset = request.agentPreset ?? this.ctx.get('agentPresets')?.defaultId
+    if (preset === undefined) return refuse()
+    admit(request.sessionId === undefined ? { kind: 'global' } : { kind: 'session', id: request.sessionId })
+    admit({ kind: 'agentPreset', id: preset })
+    const mayRecompose = (sessionId: SessionId, agentPreset: string): boolean => this.ctx.remoteAccess.decide({
+      principal, action: 'agentPresets/select',
+      resources: [{ kind: 'session', id: sessionId }, { kind: 'agentPreset', id: agentPreset }],
+      args: { agentId: sessionId, agentPreset },
+    }).kind === 'allow'
+    try {
+      return await this.commands.create({ ...request, agentPreset: preset }, { admit, mayRecompose })
+    } catch (error) {
+      const code = remoteErrorOf(error)?.code
+      if (code === 'agent-preset/not-found' || code === 'agent-preset/invalid') return refuse()
+      throw error
+    }
   }
 
   /**

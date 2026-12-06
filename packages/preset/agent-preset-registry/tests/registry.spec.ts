@@ -118,6 +118,26 @@ describe('declarative preset revisions', () => {
     await expect(ctx.agentPresets.select(agent, 'standard')).rejects.toThrow('already started')
   })
 
+  it('checks compound command admission at the actual scope rebind and preserves the old composition on refusal', async () => {
+    const ctx = await setup()
+    await declare(ctx, contribution('standard'))
+    await declare(ctx, contribution('minimal'))
+    const agent = await agentOn(ctx, 'admitted-selection')
+    await ctx.agentPresets.select(agent, 'standard')
+    const before = agent.session.snapshotEvents()
+    let checks = 0
+    await expect(ctx.agentPresets.selectWithAdmission(agent, 'minimal', () => {
+      if (++checks === 2) throw new Error('revoked at rebind')
+    })).rejects.toThrow('revoked at rebind')
+    expect(checks).toBe(2)
+    expect(agent.session.snapshotEvents()).toEqual(before)
+    expect(ctx.agentPresets.composedPreset(agent.ctx)).toBe('standard')
+    expect(ctx.agentPresets.presetForSession(agent.session)).toBe('standard')
+    await expect(ctx.agentPresets.selectWithAdmission(agent, 'minimal', () => {})).resolves.toBe('minimal')
+    expect(ctx.agentPresets.composedPreset(agent.ctx)).toBe('minimal')
+    expect(ctx.agentPresets.presetForSession(agent.session)).toBe('minimal')
+  })
+
   it('inventories active and disabled child entries and declared display metadata', async () => {
     const ctx = await setup()
     await declare(ctx, { ...contribution('standard'), name: 'Standard', description: 'General', order: 2 })

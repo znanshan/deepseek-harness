@@ -47,6 +47,8 @@ The Web definitions come from the `dsh-web-app` bundle. Definitions are ordinary
 
 The registry writes no declarations. The `read` Remote renders one declaration’s child list back as entry-list YAML (`!!js` conditions included) so a client can show what a preset composes; nothing accepts YAML back. A new preset or an override of a shipped one is a bundle patch: an `insert` of a `@deepseek-ai/dsh-agent-preset` row, or a patch keyed by that row’s id, installed into the profile with `plugin_manager`; Creator mode authors such bundles in conversation.
 
+For non-owner Remote callers, `agentPresets/list` requires the global action and returns only healthy declarations admitted individually for that action on the `agentPreset` resource. `read` requires its own action on the exact preset; `select` requires its own action on both the Session and destination preset. Selection checks admission again after waiting for the declaration and before changing the scope. Trusted Host operations and owner reads retain the complete registry, including diagnostics.
+
 <a id="understand-the-implementation"></a>
 ## Understand the implementation
 

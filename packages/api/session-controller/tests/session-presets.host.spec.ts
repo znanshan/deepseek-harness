@@ -6,6 +6,8 @@ import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
+import TypertGatewayService from '@deepseek-ai/dsh-api-gateway'
+import TypertRegistry from '@deepseek-ai/dsh-typert-registry'
 import LocalFileSystem from '@deepseek-ai/dsh-fs-local'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import type { Agent, AgentFactory, AgentOptions } from '@deepseek-ai/dsh-agent'
@@ -15,7 +17,9 @@ import { buildSessionHeader, SESSION_FORMAT_VERSION, type SessionId, SessionSeq 
 import SessionStore from '@deepseek-ai/dsh-session-store'
 import type { Session, SessionEvent, SessionHeader } from '@deepseek-ai/dsh-session'
 import type { SessionData } from '@deepseek-ai/dsh-session-data'
-import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
+import { RemoteError, type PeerId, type Principal, type RemoteInvocation } from '@deepseek-ai/dsh-typert-protocol'
+import type { RemoteAccessBinding } from '@deepseek-ai/dsh-api-remote-access'
+import type { SessionCreateRequest, SessionCreateValue } from '../src/types.ts'
 import type { WorkspaceId } from '@deepseek-ai/dsh-workspace'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createSessionTestRemote, mountTestPersistence, storeSession } from './test-remote.ts'
@@ -42,6 +46,7 @@ interface StoredSession {
 interface HarnessOptions {
   /** Declared presets; the first is the default. Omitted, no roster is composed. */
   readonly presets?: readonly string[]
+  readonly gateway?: boolean
   readonly reserveInitialSystemHeadPresets?: string[]
   /** Stored Sessions keyed by id. */
   readonly stored?: ReadonlyMap<SessionId, StoredSession>
@@ -59,17 +64,57 @@ interface HarnessOptions {
   readonly broken?: ReadonlySet<string>
   /** Requested presets whose resolution waits for the paired promise. */
   readonly resolving?: ReadonlyMap<string, Promise<void>>
+  readonly mounting?: ReadonlyMap<string, Promise<void>>
   /** Workspace placement served to `workspaceId` requests. */
   readonly workspace?: { readonly members: readonly SessionId[]; readonly archived: readonly SessionId[] }
 }
 
 const WORKSPACE = 'workspace-1' as WorkspaceId
 
+declare module '@deepseek-ai/dsh-typert-protocol' {
+  interface PrincipalMap {
+    'preset-create-test': { readonly kind: 'preset-create-test'; readonly id: string }
+  }
+}
+
+function restrictedCreate(ctx: Context, ...bindings: RemoteAccessBinding[]) {
+  const principal: Principal = { kind: 'preset-create-test', id: 'guest' }
+  const signal = new AbortController().signal
+  const held = [...bindings]
+  ctx.remoteAccess.registerPolicy('preset-create-test', { bindings: () => held })
+  const create = (request: SessionCreateRequest) => {
+    const invocation: RemoteInvocation = {
+      request: { namespace: 'session', method: 'create', args: { request } },
+      service: 'sessionController',
+      peer: { id: 'preset-create-test' as PeerId, ctx, principal, interactions: 'none', signal, dispose: async () => {} },
+      signal,
+      uplink: <In>(): AsyncIterable<In> => ({ [Symbol.asyncIterator]: () => ({ next: async () => ({ done: true, value: undefined }) }) }),
+    }
+    if (ctx.get('typertGateway') !== undefined) {
+      return ctx.typertGateway.invoke({ ...invocation.request, peer: invocation.peer, signal }) as Promise<SessionCreateValue>
+    }
+    return ctx.extend({ invocation }).sessionController.create(request)
+  }
+  return { held, create }
+}
+
+const createGlobal: RemoteAccessBinding = {
+  role: { name: 'create-global', resource: 'global', actions: ['session/create'] }, resource: { kind: 'global' },
+}
+const createPreset = (id: string): RemoteAccessBinding => ({
+  role: { name: 'create-preset', resource: 'agentPreset', actions: ['session/create'] }, resource: { kind: 'agentPreset', id },
+})
+const createSession = (id: SessionId): RemoteAccessBinding => ({
+  role: { name: 'create-session', resource: 'session', actions: ['session/create'] }, resource: { kind: 'session', id },
+})
+const denied = { code: 'remote-access/denied' }
+
 async function harness(options: HarnessOptions = {}) {
   const cwd = realpathSync(mkdtempSync(join(tmpdir(), 'dsh-session-preset-')))
   tempDirs.push(cwd)
   const ctx = new Context()
   contexts.push(ctx)
+  if (options.gateway) await ctx.plugin(TypertRegistry)
   await ctx.plugin(SessionStore)
   await ctx.plugin(PersistedSessionDataService)
   await ctx.plugin(SessionProjectionRegistry)
@@ -96,23 +141,29 @@ async function harness(options: HarnessOptions = {}) {
       }
       return wanted
     }
+    const select = async (agent: Agent, agentPreset: string, admit?: () => void) => {
+      admit?.()
+      usable(agentPreset)
+      if (options.locked?.has(agent.id) === true) {
+        throw new RemoteError('agent-preset/locked', 'This session has already started', { sessionId: agent.id, agentPreset })
+      }
+      admit?.()
+      selections.push({ sessionId: agent.id, agentPreset })
+      agent.session.append('agent-preset/selected', { agentPreset })
+      return agentPreset
+    }
     ctx.provide('agentPresets', {
       defaultId: presets[0],
       presetForSession: (session: Session) => preset.stateOf(session),
       resolve: (id?: string) => Promise.resolve(id === undefined ? undefined : options.resolving?.get(id))
-        .then(() => ({ id: known(id) })),
-      mount: (_ctx: Context, id?: string) => Promise.resolve().then(() => ({ id: usable(id) })),
-      select: async (agent: Agent, agentPreset: string) => {
-        usable(agentPreset)
-        if (options.locked?.has(agent.id) === true) {
-          throw new RemoteError('agent-preset/locked', 'This session has already started', {
-            sessionId: agent.id, agentPreset,
-          })
-        }
-        selections.push({ sessionId: agent.id, agentPreset })
-        agent.session.append('agent-preset/selected', { agentPreset })
-        return agentPreset
-      },
+        .then(() => {
+          const wanted = known(id)
+          return { id: wanted, ...options.broken?.has(wanted) === true ? { broken: 'activation failed' } : {} }
+        }),
+      mount: (_ctx: Context, id?: string) => Promise.resolve(id === undefined ? undefined : options.mounting?.get(id))
+        .then(() => ({ id: usable(id) })),
+      select,
+      selectWithAdmission: select,
     } as never)
   }
   for (const record of options.stored?.values() ?? []) await storeSession(ctx, record.header, record.events)
@@ -197,6 +248,7 @@ async function harness(options: HarnessOptions = {}) {
     ...options.reserveInitialSystemHeadPresets === undefined
       ? {} : { reserveInitialSystemHeadPresets: options.reserveInitialSystemHeadPresets },
   })
+  if (options.gateway) await ctx.plugin(TypertGatewayService)
   const presetOf = (id: SessionId): string | null | undefined => {
     const session = ctx.sessions.get(id)
     return session === undefined ? undefined : preset.stateOf(session)
@@ -230,6 +282,154 @@ function completedTurn(seq: number): SessionEvent[] {
 }
 
 describe('session.create Agent preset identity', () => {
+  it('enforces independent create and select resources through actual Gateway dispatch', async () => {
+    const id = brandString<SessionId>('gateway-create-blank')
+    const { ctx, remote, presetOf, selections } = await harness({ gateway: true, presets: ['standard', 'public-other', 'internal'] })
+    await remote.create({ sessionId: id })
+    const { create, held } = restrictedCreate(ctx, createGlobal)
+    await expect(create({})).rejects.toMatchObject(denied)
+    await expect(create({ agentPreset: 'internal' })).rejects.toMatchObject(denied)
+    held.push(createPreset('standard'), createPreset('public-other'))
+    await expect(create({})).resolves.toMatchObject({ agentPreset: 'standard' })
+    await expect(create({ sessionId: id, agentPreset: 'public-other' })).rejects.toMatchObject(denied)
+    held.push(createSession(id))
+    const fallback = await create({ sessionId: id, agentPreset: 'public-other' })
+    expect(fallback.sessionId).not.toBe(id)
+    expect(presetOf(id)).toBe('standard')
+    expect(selections).toEqual([])
+    held.push(
+      { role: { name: 'select-session', resource: 'session', actions: ['agentPresets/select'] }, resource: { kind: 'session', id } },
+      { role: { name: 'select-preset', resource: 'agentPreset', actions: ['agentPresets/select'] },
+        resource: { kind: 'agentPreset', id: 'public-other' } },
+    )
+    await expect(create({ sessionId: id, agentPreset: 'public-other' })).resolves.toMatchObject({
+      sessionId: id, agentPreset: 'public-other',
+    })
+    expect(selections).toEqual([{ sessionId: id, agentPreset: 'public-other' }])
+    held.splice(0)
+    await expect(create({ sessionId: id, agentPreset: 'public-other' })).rejects.toMatchObject(denied)
+  })
+
+  it('requires exact preset permission for explicit and default creation, and hides unavailable declarations', async () => {
+    const { ctx } = await harness({ presets: ['standard', 'internal', 'broken'], broken: new Set(['broken']) })
+    const { create, held } = restrictedCreate(ctx, createGlobal)
+    await expect(create({})).rejects.toMatchObject(denied)
+    await expect(create({ agentPreset: 'internal' })).rejects.toMatchObject(denied)
+    expect(ctx.agents.list()).toHaveLength(0)
+    held.push(createPreset('standard'), createPreset('missing'), createPreset('broken'))
+    await expect(create({ agentPreset: 'missing' })).rejects.toMatchObject(denied)
+    await expect(create({ agentPreset: 'broken' })).rejects.toMatchObject(denied)
+    expect(ctx.agents.list()).toHaveLength(0)
+    await expect(create({})).resolves.toMatchObject({ agentPreset: 'standard' })
+    expect(ctx.agents.list()).toHaveLength(1)
+  })
+
+  it('requires global creation independently of a named Session grant, including fallback minting', async () => {
+    const id = brandString<SessionId>('restricted-named')
+    const { ctx, remote } = await harness({ presets: ['standard'] })
+    const { create, held } = restrictedCreate(ctx, createPreset('standard'), createSession(id))
+    await expect(create({ sessionId: id })).rejects.toMatchObject(denied)
+    expect(ctx.agents.list()).toHaveLength(0)
+    await remote.create({ sessionId: id })
+    await expect(create({ sessionId: id })).resolves.toMatchObject({ sessionId: id, agentPreset: 'standard' })
+    ctx.sessions.get(id)!.append('turn/start', { turn: 1 })
+    ctx.sessions.get(id)!.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+    await expect(create({ sessionId: id })).rejects.toMatchObject(denied)
+    expect(ctx.agents.list()).toHaveLength(1)
+    held.push(createGlobal)
+    const minted = await create({ sessionId: id })
+    expect(minted.sessionId).not.toBe(id)
+    expect(ctx.agents.list()).toHaveLength(2)
+  })
+
+  it('does not transfer creation permission into changing an existing blank preset', async () => {
+    const id = brandString<SessionId>('restricted-blank')
+    const { ctx, remote, selections, presetOf } = await harness({ presets: ['standard', 'public-other'] })
+    await remote.create({ sessionId: id })
+    const { create, held } = restrictedCreate(ctx, createPreset('public-other'), createSession(id), createGlobal)
+    const minted = await create({ sessionId: id, agentPreset: 'public-other' })
+    expect(minted.sessionId).not.toBe(id)
+    expect(presetOf(id)).toBe('standard')
+    expect(selections).toEqual([])
+    held.push(
+      { role: { name: 'select-session', resource: 'session', actions: ['agentPresets/select'] }, resource: { kind: 'session', id } },
+      { role: { name: 'select-preset', resource: 'agentPreset', actions: ['agentPresets/select'] },
+        resource: { kind: 'agentPreset', id: 'public-other' } },
+    )
+    await expect(create({ sessionId: id, agentPreset: 'public-other' })).resolves.toMatchObject({
+      sessionId: id, agentPreset: 'public-other',
+    })
+    expect(selections).toEqual([{ sessionId: id, agentPreset: 'public-other' }])
+  })
+
+  it('rechecks permission after asynchronous preset resolution and before the create effect', async () => {
+    const waiting = Promise.withResolvers<undefined>()
+    const { ctx } = await harness({ presets: ['standard'], resolving: new Map([['standard', waiting.promise]]) })
+    const { create, held } = restrictedCreate(ctx, createGlobal, createPreset('standard'))
+    const pending = create({ agentPreset: 'standard' })
+    await Promise.resolve()
+    held.splice(1)
+    waiting.resolve(undefined)
+    await expect(pending).rejects.toMatchObject(denied)
+    expect(ctx.agents.list()).toHaveLength(0)
+  })
+
+  it('does not disclose a declaration failure that occurs after its healthy resolution', async () => {
+    const waiting = Promise.withResolvers<undefined>()
+    const { ctx } = await harness({ presets: ['standard'], mounting: new Map([['standard', waiting.promise]]) })
+    const { create } = restrictedCreate(ctx, createGlobal, createPreset('standard'))
+    const pending = create({ agentPreset: 'standard' })
+    const failure = expect(pending).rejects.toMatchObject(denied)
+    // The mount promise is also consumed here until the Agent setup reaches it.
+    void waiting.promise.catch(() => {})
+    waiting.reject(new RemoteError('agent-preset/invalid', 'private activation diagnostic', {
+      agentPreset: 'standard', reason: 'private activation diagnostic',
+    }))
+    await failure
+    expect(ctx.agents.list()).toHaveLength(0)
+  })
+
+  it('keeps a cold blank identity unchanged without independent select permission', async () => {
+    const id = brandString<SessionId>('restricted-cold')
+    const cwd = realpathSync(mkdtempSync(join(tmpdir(), 'dsh-session-preset-cold-')))
+    tempDirs.push(cwd)
+    const { ctx, resumed, presetOf } = await harness({
+      presets: ['standard', 'public-other'],
+      stored: new Map([[id, { header: storedHeader(id, cwd, { agentPreset: 'standard' }), events: [] }]]),
+    })
+    const { create, held } = restrictedCreate(ctx, createGlobal, createSession(id), createPreset('public-other'))
+    const minted = await create({ sessionId: id, cwd, agentPreset: 'public-other' })
+    expect(minted.sessionId).not.toBe(id)
+    expect(resumed).toEqual([])
+    expect(ctx.sessions.get(id)).toBeUndefined()
+    held.push(
+      { role: { name: 'select-session', resource: 'session', actions: ['agentPresets/select'] }, resource: { kind: 'session', id } },
+      { role: { name: 'select-preset', resource: 'agentPreset', actions: ['agentPresets/select'] },
+        resource: { kind: 'agentPreset', id: 'public-other' } },
+    )
+    await expect(create({ sessionId: id, cwd, agentPreset: 'public-other' })).resolves.toMatchObject({
+      sessionId: id, agentPreset: 'public-other',
+    })
+    expect(resumed).toEqual([id])
+    expect(presetOf(id)).toBe('public-other')
+  })
+
+  it('rechecks a cold blank preset under the writer when its recorded selection changed after observation', async () => {
+    const id = brandString<SessionId>('restricted-cold-race')
+    const cwd = realpathSync(mkdtempSync(join(tmpdir(), 'dsh-session-preset-cold-race-')))
+    tempDirs.push(cwd)
+    const { ctx, resumed } = await harness({
+      presets: ['standard', 'internal'],
+      stored: new Map([[id, { header: storedHeader(id, cwd, { agentPreset: 'standard' }), events: [] }]]),
+      writtenSinceObservation: new Map([[id, [presetSelection(0, 'internal')]]]),
+    })
+    const { create } = restrictedCreate(ctx, createSession(id), createPreset('standard'))
+    await expect(create({ sessionId: id, cwd })).rejects.toMatchObject(denied)
+    expect(resumed).toEqual([id])
+    expect(ctx.agents.list()).toHaveLength(0)
+    expect(ctx.sessions.get(id)).toBeUndefined()
+  })
+
   it('uses the host-owned protected-head preset policy and follows blank preset switches in either direction', async () => {
     const { ctx, remote } = await harness({ presets: ['standard', 'surface'], reserveInitialSystemHeadPresets: ['surface'] })
     const id = brandString<SessionId>('head-policy')
