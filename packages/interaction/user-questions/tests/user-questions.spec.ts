@@ -72,6 +72,50 @@ describe('UserQuestionService', () => {
     expect(p.seen).toEqual([{ questions }])
   })
 
+  it('ordinary answer batch contract preserves valid choices and skips', async () => {
+    const ctx = new Context()
+    onTestFinished(() => ctx.fiber.dispose())
+    await ctx.plugin(UserQuestionService)
+    const options = [{ label: 'A' }, { label: 'B' }]
+    const questions = [
+      { id: 'single', question: 'Choose', options },
+      { id: 'multiple', question: 'Choose', options, multiSelect: true },
+      { id: 'text', question: 'Describe' },
+      { id: 'skip', question: 'Optional', options },
+    ]
+    const answer = { answers: [
+      { id: 'single', selected: ['A'] },
+      { id: 'multiple', selected: ['A', 'B'], custom: 'Additional' },
+      { id: 'text', selected: [], custom: 'Description' },
+      { id: 'skip', selected: [] },
+    ] }
+    registerAnswerer(ctx, { ask: async () => answer })
+    await expect(ctx.userQuestions.ask({ questions })).resolves.toEqual(answer)
+  })
+
+  it('ordinary answer batch contract rejects mismatched form results and recovers', async () => {
+    const ctx = new Context()
+    onTestFinished(() => ctx.fiber.dispose())
+    await ctx.plugin(UserQuestionService)
+    const questions = [{ id: 'q', question: 'Choose', options: [{ label: 'A' }, { label: 'B' }] }]
+    const ask = vi.fn<() => Promise<AskUserQuestionAnswer>>()
+    registerAnswerer(ctx, { ask })
+    for (const answers of [
+      [],
+      [{ id: 'other', selected: ['A'] }],
+      [{ id: 'q', selected: ['Unknown'] }],
+      [{ id: 'q', selected: ['A', 'B'] }],
+      [{ id: 'q', selected: ['A', 'A'] }],
+      [{ id: 'q', selected: ['A'], custom: 'Other' }],
+    ]) {
+      ask.mockResolvedValueOnce({ answers })
+      await expect(ctx.userQuestions.ask({ questions })).rejects.toMatchObject({ code: 'BAD_ANSWER' })
+    }
+    const valid = { answers: [{ id: 'q', selected: [], custom: 'Other' }] }
+    ask.mockResolvedValueOnce(valid)
+    await expect(ctx.userQuestions.ask({ questions })).resolves.toEqual(valid)
+  })
+
   it('rejects ask requests when no provider is registered', async () => {
     const ctx = new Context()
     await ctx.plugin(UserQuestionService)
@@ -902,6 +946,9 @@ describe('late replies', () => {
       [{ id: 'other', selected: ['Tool only'] }],
       [{ id: 'scope', selected: ['Tool only'] }, { id: 'scope', selected: [] }],
       [{ id: 'scope', selected: ['Tool only'] }, { id: 'other', selected: [] }],
+      [{ id: 'scope', selected: ['Unknown'] }],
+      [{ id: 'scope', selected: ['Tool only', 'Tool only'] }],
+      [{ id: 'scope', selected: ['Tool only'], custom: 'Other' }],
     ]) {
       expect(() => ctx.userQuestions.answer(agent, timedCallId, { answers }))
         .toThrow(expect.objectContaining({ name: 'UserQuestionError', code: 'BAD_ANSWER' }))
@@ -989,6 +1036,25 @@ describe('fixed approval presentation', () => {
       intent: { kind: 'approval' as const, approve: 'Task', reject: 'Deny' } }
     expect(await ctx.userQuestions.ask({ questions: [item] })).toEqual({ answers: [{ id: 'access', selected: [selected] }] })
     expect(p.seen[0]?.questions[0]?.intent).toEqual(item.intent)
+  })
+  it('rejects incomplete or ambiguous fixed action answers', async () => {
+    const ctx = new Context()
+    onTestFinished(() => ctx.fiber.dispose())
+    await ctx.plugin(UserQuestionService)
+    const ask = vi.fn<() => Promise<AskUserQuestionAnswer>>()
+    registerAnswerer(ctx, { ask })
+    for (const answers of [
+      [{ id: 'access', selected: [] }],
+      [{ id: 'access', selected: [], custom: 'Other' }],
+      [{ id: 'access', selected: ['Task', 'Deny'] }],
+      [{ id: 'access', selected: ['Task'], custom: 'Other' }],
+    ]) {
+      ask.mockResolvedValueOnce({ answers })
+      await expect(ctx.userQuestions.ask({ questions: [question] })).rejects.toMatchObject({ code: 'BAD_ANSWER' })
+    }
+    const declined = { answers: [{ id: 'access', selected: ['Deny'] }] }
+    ask.mockResolvedValueOnce(declined)
+    await expect(ctx.userQuestions.ask({ questions: [question] })).resolves.toEqual(declined)
   })
   it.each([
     ['unoffered', 'question access declares intent approval whose action label "Unknown" names none of its options'],

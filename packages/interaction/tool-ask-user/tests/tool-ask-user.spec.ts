@@ -164,7 +164,7 @@ describe('ask_user_question tool', () => {
     const ctx = await setup({ mode: 'timed', timeout: 30 })
     registerQuestionAnswerer(ctx, {
       async ask() {
-        return { answers: [{ id: 'continue', selected: ['yes'] }] }
+        return { answers: [{ id: 'continue', selected: [], custom: 'yes' }] }
       },
     })
     const agent = { ...await stubAgent('timed-in-time'), steer: vi.fn() } as Agent
@@ -180,7 +180,7 @@ describe('ask_user_question tool', () => {
 
     expect(result).toMatchObject({
       isError: false,
-      content: [{ type: 'text', text: '{"answers":[{"id":"continue","selected":["yes"]}]}' }],
+      content: [{ type: 'text', text: '{"answers":[{"id":"continue","selected":[],"custom":"yes"}]}' }],
     })
     await ctx.fiber.dispose()
   })
@@ -235,7 +235,7 @@ describe('ask_user_question tool', () => {
     const firstAnswerer = registerQuestionAnswerer(ctx, {
       async ask(request) {
         seen.push(request)
-        return { answers: [{ id: 'continue', selected: ['yes'] }] }
+        return { answers: [{ id: 'continue', selected: [], custom: 'yes' }] }
       },
     })
     const schemas = ctx.tools.getAll().filter(tool => tool.name === 'ask_user_question')
@@ -263,8 +263,8 @@ describe('ask_user_question tool', () => {
     })
     expect(result).toMatchObject({
       isError: false,
-      value: { answers: [{ id: 'continue', selected: ['yes'] }] },
-      content: [{ type: 'text', text: '{"answers":[{"id":"continue","selected":["yes"]}]}' }],
+      value: { answers: [{ id: 'continue', selected: [], custom: 'yes' }] },
+      content: [{ type: 'text', text: '{"answers":[{"id":"continue","selected":[],"custom":"yes"}]}' }],
     })
     // The legacy request stays unkeyed: its Client card has no tool call row to
     // reopen from, so closing that card still cancels the whole request.
@@ -437,7 +437,7 @@ describe('ask_user_question tool', () => {
     registerQuestionAnswerer(ctx, {
       async ask(request) {
         seen.push(request)
-        return { answers: [{ id: 'continue', selected: ['ok'] }] }
+        return { answers: [{ id: 'continue', selected: [], custom: 'ok' }] }
       },
     })
     const controller = new AbortController()
@@ -458,7 +458,7 @@ describe('ask_user_question tool', () => {
     registerQuestionAnswerer(ctx, {
       async ask(request) {
         seen.push(request)
-        return { answers: [{ id: 'continue', selected: ['ok'] }] }
+        return { answers: [{ id: 'continue', selected: [], custom: 'ok' }] }
       },
     })
     const agent = await stubAgent('resumed-root', 1)
@@ -472,7 +472,7 @@ describe('ask_user_question tool', () => {
       agent,
     })
 
-    expect(result.content).toEqual([{ type: 'text', text: '{"answers":[{"id":"continue","selected":["ok"]}]}' }])
+    expect(result.content).toEqual([{ type: 'text', text: '{"answers":[{"id":"continue","selected":[],"custom":"ok"}]}' }])
     expect(seen[0]).toMatchObject({
       questions: [{ id: 'continue', header: 'Confirm', question: 'Continue?' }],
       agent: { id: agent.id },
@@ -618,7 +618,7 @@ describe('ask_user_question tool', () => {
   it('allows separate timed calls to reuse a question id', async () => {
     const ctx = await setup({ mode: 'timed', timeout: -1 })
     const answerer = vi.fn(async (): Promise<AskUserQuestionAnswer> => ({
-      answers: [{ id: 'scope', selected: ['Tools'] }],
+      answers: [{ id: 'scope', selected: [], custom: 'Tools' }],
     }))
     registerQuestionAnswerer(ctx, { ask: answerer })
 
@@ -656,7 +656,7 @@ describe('ask_user_question tool', () => {
     registerQuestionAnswerer(ctx, {
       async ask(request) {
         seen.push(request)
-        return { answers: [{ id: 'continue', selected: ['ok'] }] }
+        return { answers: [{ id: 'continue', selected: [], custom: 'ok' }] }
       },
     })
     const root = await stubAgent('root', 0)

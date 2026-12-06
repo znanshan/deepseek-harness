@@ -26,7 +26,7 @@ declare module '@deepseek-ai/cordis' {
 }
 
 import type {
-  AskUserQuestionAnswer, AskUserQuestionRequestEvent, PendingUserQuestion,
+  AskUserQuestionAnswer, AskUserQuestionItem, AskUserQuestionRequestEvent, PendingUserQuestion,
 } from './types.ts'
 
 export type {
@@ -71,6 +71,27 @@ function restoreUserQuestionError(reason: unknown): unknown {
     return new UserQuestionError(reason.message, reason.code, { cause: reason })
   }
   return reason
+}
+
+function validateAnswer(questions: readonly AskUserQuestionItem[], answer: AskUserQuestionAnswer): void {
+  const byId = new Map(answer.answers.map(item => [item.id, item]))
+  if (byId.size !== answer.answers.length || questions.length !== answer.answers.length
+    || new Set(questions.map(question => question.id)).size !== questions.length
+    || !questions.every(question => byId.has(question.id))) {
+    throw new UserQuestionError('the answer batch must name each question exactly once', 'BAD_ANSWER')
+  }
+  for (const question of questions) {
+    const item = byId.get(question.id)
+    if (!item) throw new UserQuestionError('the answer batch must name each question exactly once', 'BAD_ANSWER')
+    const labels = new Set(question.options?.map(option => option.label))
+    const selected = item.selected
+    if (new Set(selected).size !== selected.length || selected.some(label => !labels.has(label))
+      || (question.multiSelect !== true && (selected.length > 1
+        || (question.intent?.kind !== 'plan-review' && selected.length > 0 && item.custom !== undefined)))
+      || (question.intent?.kind === 'approval' && (selected.length !== 1 || item.custom !== undefined))) {
+      throw new UserQuestionError(`the answer to question ${question.id} does not match its offered choices`, 'BAD_ANSWER')
+    }
+  }
 }
 
 type QueuedReply = { messageId: MessageId; claimedTurn?: number }
@@ -180,8 +201,8 @@ export class UserQuestionService extends TypertRemoteService {
    *   lists no such continued call, or its composition carries no Session
    *   projections); an accepted reply stays queued until the agent admits its
    *   user message.
-   * @throws {UserQuestionError} `BAD_ANSWER` when the batch does not name each
-   *   question of the call exactly once, or `REPLY_QUEUED` when a reply is
+   * @throws {UserQuestionError} `BAD_ANSWER` when the batch does not match the
+   *   original questions and offered choices, or `REPLY_QUEUED` when a reply is
    *   already waiting for admission.
    */
   @Remote
@@ -198,17 +219,7 @@ export class UserQuestionService extends TypertRemoteService {
     if (queued?.has(callId) || agent.inbox.nextTurn.some(matches) || agent.inbox.nextStep.some(matches)) {
       throw new UserQuestionError('a reply is already queued for this question', 'REPLY_QUEUED')
     }
-    // The gateway validated the batch's shape from the type; the model-facing
-    // contract also promises one item per question, which only this owner of
-    // the asked questions can check before the batch reaches the model.
-    const answered = new Set(answer.answers.map(item => item.id))
-    if (answered.size !== answer.answers.length
-      || question.questions.length !== answer.answers.length
-      || !question.questions.every(item => answered.has(item.id))) {
-      throw new UserQuestionError(
-        `the answer batch for ${callId} must name each of its ${String(question.questions.length)} questions exactly once`,
-        'BAD_ANSWER')
-    }
+    validateAnswer(question.questions, answer)
     const message = createUserMessage({
       source: { kind: 'user-question-reply', callId, outcome: 'answered' },
       content: [{
@@ -303,11 +314,11 @@ export class UserQuestionService extends TypertRemoteService {
    * metadata and still ask normally.
    *
    * @param request Questions, owner agent, and abort signal.
-   * @returns The answer chosen or typed by the human.
+   * @returns The answer chosen or typed by the human, validated against the request.
    * @throws {UserQuestionError} code `ASK_ABORTED` when the supplied signal
    *   is already or becomes aborted, `CALLER_NOT_LIVE` when a supplied agent
    *   is not the registry's exact live instance, `DELEGATED_CALLER` when
-   *   that live agent has subagent origin, or `PROVIDER_ERROR`, keeping the
+   *   that live agent has subagent origin, `BAD_ANSWER` when the answer does not match the questions, or `PROVIDER_ERROR`, keeping the
    *   original message, when an answerer fails with a value that is not a
    *   `HarnessError`; a coded `HarnessError` from an answerer keeps its `name`
    *   and `code`.
@@ -366,7 +377,7 @@ export class UserQuestionService extends TypertRemoteService {
       'NO_PROVIDER',
     ))
     try {
-      return await (agent === undefined
+      const answer = await (agent === undefined
         ? this.ctx.waterfall('user-questions/request', request, noAnswerer)
         : this.ctx.waterfall(
           scopeTarget(agent, agent),
@@ -374,6 +385,8 @@ export class UserQuestionService extends TypertRemoteService {
           { ...request, agent },
           noAnswerer,
         ))
+      validateAnswer(request.questions, answer)
+      return answer
     } catch (error) {
       const restored = restoreUserQuestionError(error)
       if (restored instanceof UserQuestionError) throw restored

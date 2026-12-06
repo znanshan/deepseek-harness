@@ -12,7 +12,7 @@ import { expect, it, onTestFinished, vi } from 'vitest'
 import { HarnessSdkJsonRpcServer } from '../src/server.ts'
 import { brandString } from '@deepseek-ai/dsh-brand'
 
-const questions = [{ id: 'format', question: 'Which format?', options: [{ label: 'CSV' }, { label: 'JSON' }] }]
+const questions = [{ id: 'format', question: 'Which format?', options: [{ label: 'CSV' }, { label: 'JSON' }], multiSelect: true }]
 const answer = { answers: [{ id: 'format', selected: ['CSV'], custom: 'include a header' }] }
 
 async function fixture(request: JsonRpcTransportPeer['request'], hostQuestions = true) {

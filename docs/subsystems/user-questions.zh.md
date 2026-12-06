@@ -98,7 +98,7 @@ interface AskUserQuestionRequest extends AskUserQuestionRequestEvent {}
 
 ## 回答
 
-提供方为每个问题 id 返回一个回答项。`selected` 包含选中的选项标签，`custom` 在用户输入自由文本时携带「其他」回答。对于单选题，`custom` 会覆盖选中的选项，且 `selected` 为空。对于多选题，`custom` 可以补充 `selected` 中的标签。UI 也可以使用 `selected` 为空且不含 `custom` 的回答项，在其余问题均已完成的批次中保留被跳过的问题。
+提供方为每个问题 id 返回一个回答项。`selected` 包含选中的选项标签，`custom` 在用户输入自由文本时携带「其他」回答。对于单选题，`custom` 会覆盖选中的选项，且 `selected` 为空。对于多选题，`custom` 可以补充 `selected` 中的标签。UI 也可以使用 `selected` 为空且不含 `custom` 的回答项，在其余问题均已完成的批次中保留被跳过的问题。 即时回答与延期回答均须符合原问题 id 和给出的选项；不匹配的批次以 `BAD_ANSWER` 拒绝。
 
 ```ts type-equiv
 /** Answer to one question. */
@@ -263,8 +263,8 @@ Generated from source by `scripts/gen-cordis-catalog.ts` (verified fresh by `pnp
  *   lists no such continued call, or its composition carries no Session
  *   projections); an accepted reply stays queued until the agent admits its
  *   user message.
- * @throws {UserQuestionError} `BAD_ANSWER` when the batch does not name each
- *   question of the call exactly once, or `REPLY_QUEUED` when a reply is
+ * @throws {UserQuestionError} `BAD_ANSWER` when the batch does not match the
+ *   original questions and offered choices, or `REPLY_QUEUED` when a reply is
  *   already waiting for admission.
  */
 @Remote answer(agent: Agent, callId: ToolCallId, answer: AskUserQuestionAnswer): boolean
@@ -301,11 +301,11 @@ async askTimed( request: AskUserQuestionRequest & { agent: Agent }, callId: Tool
  * metadata and still ask normally.
  *
  * @param request Questions, owner agent, and abort signal.
- * @returns The answer chosen or typed by the human.
+ * @returns The answer chosen or typed by the human, validated against the request.
  * @throws {UserQuestionError} code `ASK_ABORTED` when the supplied signal
  *   is already or becomes aborted, `CALLER_NOT_LIVE` when a supplied agent
  *   is not the registry's exact live instance, `DELEGATED_CALLER` when
- *   that live agent has subagent origin, or `PROVIDER_ERROR`, keeping the
+ *   that live agent has subagent origin, `BAD_ANSWER` when the answer does not match the questions, or `PROVIDER_ERROR`, keeping the
  *   original message, when an answerer fails with a value that is not a
  *   `HarnessError`; a coded `HarnessError` from an answerer keeps its `name`
  *   and `code`.

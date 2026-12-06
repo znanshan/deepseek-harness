@@ -98,7 +98,7 @@ interface AskUserQuestionRequest extends AskUserQuestionRequestEvent {}
 
 ## Answer
 
-Providers return one answer item per question id. `selected` contains selected option labels, and `custom` carries a free-form "Other" answer when the user typed one. For a single-select question, `custom` overrides the selected choice and `selected` is empty. For a multi-select question, `custom` may supplement the labels in `selected`. A UI may also use an item with empty `selected` and no `custom` to preserve a skipped question in an otherwise completed batch.
+Providers return one answer item per question id. `selected` contains selected option labels, and `custom` carries a free-form "Other" answer when the user typed one. For a single-select question, `custom` overrides the selected choice and `selected` is empty. For a multi-select question, `custom` may supplement the labels in `selected`. A UI may also use an item with empty `selected` and no `custom` to preserve a skipped question in an otherwise completed batch. Both immediate and continued answers must match the original question ids and offered labels; malformed batches fail with `BAD_ANSWER`.
 
 ```ts type-equiv
 /** Answer to one question. */
@@ -263,8 +263,8 @@ Generated from source by `scripts/gen-cordis-catalog.ts` (verified fresh by `pnp
  *   lists no such continued call, or its composition carries no Session
  *   projections); an accepted reply stays queued until the agent admits its
  *   user message.
- * @throws {UserQuestionError} `BAD_ANSWER` when the batch does not name each
- *   question of the call exactly once, or `REPLY_QUEUED` when a reply is
+ * @throws {UserQuestionError} `BAD_ANSWER` when the batch does not match the
+ *   original questions and offered choices, or `REPLY_QUEUED` when a reply is
  *   already waiting for admission.
  */
 @Remote answer(agent: Agent, callId: ToolCallId, answer: AskUserQuestionAnswer): boolean
@@ -301,11 +301,11 @@ async askTimed( request: AskUserQuestionRequest & { agent: Agent }, callId: Tool
  * metadata and still ask normally.
  *
  * @param request Questions, owner agent, and abort signal.
- * @returns The answer chosen or typed by the human.
+ * @returns The answer chosen or typed by the human, validated against the request.
  * @throws {UserQuestionError} code `ASK_ABORTED` when the supplied signal
  *   is already or becomes aborted, `CALLER_NOT_LIVE` when a supplied agent
  *   is not the registry's exact live instance, `DELEGATED_CALLER` when
- *   that live agent has subagent origin, or `PROVIDER_ERROR`, keeping the
+ *   that live agent has subagent origin, `BAD_ANSWER` when the answer does not match the questions, or `PROVIDER_ERROR`, keeping the
  *   original message, when an answerer fails with a value that is not a
  *   `HarnessError`; a coded `HarnessError` from an answerer keeps its `name`
  *   and `code`.
