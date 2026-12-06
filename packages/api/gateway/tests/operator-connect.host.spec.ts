@@ -26,6 +26,12 @@ import { parseRemoteStreamServerMessage, type RemoteStreamServerMessage } from '
 import { RemoteStreamMuxServer } from '../src/stream-server.ts'
 import OperatorConnectFixture from './operator-connect-fixture.ts'
 
+declare module '@deepseek-ai/dsh-typert-protocol' {
+  interface PrincipalMap {
+    'operator-connect-test': { readonly kind: 'operator-connect-test'; readonly id: string }
+  }
+}
+
 interface SocketClient {
   readonly socket: WebSocket
   readonly closed: Promise<void>
@@ -64,6 +70,42 @@ afterEach(async () => {
 })
 
 describe('operator connect through Loader composition', () => {
+  it('keeps both real signed carriers non-owner and applies native admission', async () => {
+    const principal = Object.freeze({ kind: 'operator-connect-test', id: 'fixture' } as const)
+    const host = await boot(principal)
+    const browser = await exchange(host, 'html')
+    const api = await exchange(host, 'none')
+    const denied = { body: { result: { ok: false, error: { code: 'remote-access/denied' } } } }
+    for (const cookie of [browser, api]) {
+      expect(await rpc(host, cookie, 'fixture/identity', { label: 'ungranted' })).toMatchObject(denied)
+    }
+    const revoke = host.ctx.remoteAccess.registerPolicy(principal.kind, {
+      bindings: () => [{
+        role: { name: 'fixture', resource: 'global', actions: ['fixture/identity', 'fixture/follow'] },
+        resource: { kind: 'global' },
+      }],
+    })
+    try {
+      for (const [index, cookie] of [browser, api].entries()) {
+        const label = 'restricted-' + index
+        await success(host, cookie, 'fixture/identity', { label })
+        expect(call(host, label).peer.principal).toEqual(principal)
+        const client = await mux(host, cookie)
+        open(client, label, 'fixture/follow', { label: label + '-stream' })
+        await frame(client, label, 'item')
+        expect(call(host, label + '-stream').peer.principal).toEqual(principal)
+        open(client, 'denied', 'fixture/hold', { label: 'ungranted-stream' })
+        expect(await frame(client, 'denied', 'error')).toMatchObject({ error: { code: 'remote-access/denied' } })
+      }
+      revoke()
+      for (const cookie of [browser, api]) {
+        expect(await rpc(host, cookie, 'fixture/identity', { label: 'after-revoke' })).toMatchObject(denied)
+      }
+      expect(host.fixture.calls.has('ungranted')).toBe(false)
+      expect(host.fixture.calls.has('after-revoke')).toBe(false)
+    } finally { revoke() }
+  })
+
   it('admits HTTP before attachment and releases the Operator before slow stream cleanup', async () => {
     const host = await boot()
     const cookie = await exchange(host, 'none')
@@ -432,7 +474,7 @@ describe('operator connect through Loader composition', () => {
 
 })
 
-async function boot(): Promise<Host> {
+async function boot(carrierPrincipal?: Context['profileContext']['carrierPrincipal']): Promise<Host> {
   const root = await mkdtemp(join(tmpdir(), 'dsh-operator-connect-'))
   roots.push(root)
   const distIndex = join(root, 'index.html')
@@ -451,6 +493,9 @@ async function boot(): Promise<Host> {
   ]
   await writeFile(configPath, rows.map(row => `- ${JSON.stringify({ ...row, name: `cordis:${row.name}` })}`).join('\n') + '\n')
   const ctx = new Context()
+  if (carrierPrincipal !== undefined) {
+    ctx.provide('profileContext', Object.freeze({ carrierPrincipal }) as Context['profileContext'])
+  }
   ctx.baseUrl = pathToFileURL(root).href + '/'
   try {
     await ctx.plugin(Loader)
