@@ -662,30 +662,39 @@ export class SessionCommandController {
       const original = this.findPromptRequest(session, requestId)
       signal?.throwIfAborted()
       if (original == null || !this.matchPromptRequest(original, acceptedSource)
-        || persistence === undefined || persistence.identity !== persistenceIdentity
-        || !await this.ctx.sessions.flush(session)) throw unknown()
-      const before = await persistence.stat(session.id)
-      if (before?.formatStatus !== 'current') throw unknown()
-      {
-        await using reader = await persistence.open(session.id, 'read')
-        if (reader.inheritedEventCount !== session.inheritedEventCount
-          || !isDeepStrictEqual({ ...reader.header, delegationDepth: reader.header.delegationDepth ?? 0 },
-            { ...session.header, delegationDepth: session.header.delegationDepth ?? 0 })
-          || !isDeepStrictEqual((await reader.read(original.event.seq, 1)).events, [original.event])) throw unknown()
+        || persistence === undefined || persistence.identity !== persistenceIdentity) throw unknown()
+      for (let attempt = 0; attempt < 2; attempt++) {
+        if (!await this.ctx.sessions.flush(session)) throw unknown()
+        const observedSeq = session.seq
+        const before = await persistence.stat(session.id)
+        if (before?.formatStatus !== 'current') throw unknown()
+        {
+          await using reader = await persistence.open(session.id, 'read')
+          if (reader.inheritedEventCount !== session.inheritedEventCount
+            || !isDeepStrictEqual({ ...reader.header, delegationDepth: reader.header.delegationDepth ?? 0 },
+              { ...session.header, delegationDepth: session.header.delegationDepth ?? 0 })
+            || !isDeepStrictEqual((await reader.read(original.event.seq, 1)).events, [original.event])) throw unknown()
+        }
+        // Do not acknowledge a matching row substituted into a different
+        // physical generation between the initial barrier and readback.
+        if (!await this.ctx.sessions.flush(session)) throw unknown()
+        const after = await persistence.stat(session.id)
+        signal?.throwIfAborted()
+        checkTarget()
+        if (after?.formatStatus !== 'current'
+          || this.ctx.get('sessionPersistence')?.identity !== persistenceIdentity
+          || this.ctx.sessions.get(session.id) !== session || this.ctx.agents.get(agent.id) !== agent
+          || this.findPromptRequest(session, requestId) !== original) throw unknown()
+        if (before.revision === after.revision) {
+          return { accepted: true, durable: {
+            messageId: original.messageId, seq: original.event.seq, requestProof: proof,
+          } }
+        }
+        // A live append can race the readback. Re-run the exact writer and
+        // revision barriers once; a revision change alone proves nothing.
+        if (session.seq <= observedSeq) throw unknown()
       }
-      // Do not acknowledge a matching row substituted into a different
-      // physical generation between the initial barrier and readback.
-      if (!await this.ctx.sessions.flush(session)) throw unknown()
-      const after = await persistence.stat(session.id)
-      signal?.throwIfAborted()
-      checkTarget()
-      if (after?.formatStatus !== 'current' || before.revision !== after.revision
-        || this.ctx.get('sessionPersistence')?.identity !== persistenceIdentity
-        || this.ctx.sessions.get(session.id) !== session || this.ctx.agents.get(agent.id) !== agent
-        || this.findPromptRequest(session, requestId) !== original) throw unknown()
-      return { accepted: true, durable: {
-        messageId: original.messageId, seq: original.event.seq, requestProof: proof,
-      } }
+      throw unknown()
     } catch {
       throw unknown()
     }
