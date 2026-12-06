@@ -668,7 +668,9 @@ export class SessionCommandController {
       signal?.throwIfAborted()
       if (original == null || !this.matchPromptRequest(original, acceptedSource)
         || persistence === undefined || persistence.identity !== persistenceIdentity) throw unknown()
-      for (let attempt = 0; attempt < 2; attempt++) {
+      // Human-first processing may append the source and presentation separately.
+      // Bound confirmation to three complete observations (two rechecks).
+      for (let attempt = 0; attempt < 3; attempt++) {
         if (!await this.ctx.sessions.flush(session)) throw unknown()
         const observedSeq = session.seq
         const before = await persistence.stat(session.id)
@@ -696,7 +698,7 @@ export class SessionCommandController {
           } }
         }
         // A live append can race the readback. Re-run the exact writer and
-        // revision barriers once; a revision change alone proves nothing.
+        // revision barriers within the bound; a revision change alone proves nothing.
         if (session.seq <= observedSeq) throw unknown()
       }
       throw unknown()
