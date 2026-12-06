@@ -252,3 +252,5 @@ None; Chat presentation does not assemble or mutate provider requests.
 None.
 
 </details>
+
+Deployments that advertise the visual `hint:session/cancel-targeted` hint expose a Stop this request action beside a durable user message. The action sends that exact message ID through its scoped Session. Pending and steering rows keep their existing actions, and the Host rechecks permission and the live target at execution.

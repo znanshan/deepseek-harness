@@ -363,7 +363,7 @@ export function PendingSubmissionBubble({ submission, loadImage, renderFactorySl
  * bubble without asking for it.
  */
 export const UserMessageNodeView = memo(function UserMessageNodeView({
-  node, renderFactorySlot, loadImage, renderSlotChain, renderSlot, t,
+  node, renderFactorySlot, loadImage, renderSlotChain, renderSlot, cancelMessage, useAccess, t,
 }: ChatNodeViewProps<'user' | 'steering'> & {
   /** Bound by the `user` keyed registration, the only entry that declares the seat. */
   renderSlotChain: PropsRenderSlots<'conversation.chat.user.before'>['renderSlotChain']
@@ -371,6 +371,8 @@ export const UserMessageNodeView = memo(function UserMessageNodeView({
   renderSlot: PropsRenderSlots<'conversation.chat.user-actions'>['renderSlot']
 }) {
   const data = node.data
+  const messageId = node.kind === 'user' ? node.data.messageId : undefined
+  const canStop = useAccess?.('hint:session/cancel-targeted') === true
   // A steering row shares the renderer without the action list; a synthetic projection names no durable message.
   const userActions = node.kind === 'user' && data.messageId !== undefined
     ? renderSlot('conversation.chat.user-actions', { messageId: data.messageId })
@@ -381,10 +383,11 @@ export const UserMessageNodeView = memo(function UserMessageNodeView({
       time={data.time}
       clock="start"
       className={css.actions}
+      onStop={canStop && messageId !== undefined && cancelMessage !== undefined ? () => cancelMessage(messageId) : undefined}
       extraActions={userActions}
       t={t}
     />
-  ), [data.time, t, userActions])
+  ), [data.time, t, userActions, canStop, messageId, cancelMessage])
   return (
     <UserStyleBubble
       node={node}

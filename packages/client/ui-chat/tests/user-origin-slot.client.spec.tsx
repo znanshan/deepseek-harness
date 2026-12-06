@@ -6,7 +6,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, render } from '@testing-library/react'
+import { cleanup, fireEvent, render } from '@testing-library/react'
 import { makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
 import type { PropsRenderSlots } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { zh as commonZh } from '@deepseek-ai/dsh-client-locale/src/locales/zh.ts'
@@ -136,4 +136,23 @@ describe('official user renderer origin seat', () => {
     expect(steeringRow.querySelector('[data-test-origin]')).toBeNull()
     expect(view.container.querySelector('[data-chat-steering-batch]')).toBeNull()
   })
+})
+
+
+it('stops only the explicitly selected durable user message under the targeted access hint', () => {
+  const messageId = 'original-human' as NonNullable<UserMessageNode['messageId']>
+  const cancelMessage = vi.fn()
+  const props = viewProps({ ...userData, messageId })
+  const view = render(<UserMessageNodeView {...props} {...userSlots} cancelMessage={cancelMessage} useAccess={() => false} />)
+  expect(view.queryByRole('button', { name: '停止此请求' })).toBeNull()
+  const useAccess: ChatNodeViewProps['useAccess'] = action => action === 'hint:session/cancel-targeted'
+  view.rerender(<UserMessageNodeView {...props} {...userSlots} cancelMessage={cancelMessage} useAccess={useAccess} />)
+  fireEvent.click(view.getByRole('button', { name: '停止此请求' }))
+  expect(cancelMessage).toHaveBeenCalledExactlyOnceWith(messageId)
+  view.rerender(<UserMessageNodeView {...props} {...userSlots} cancelMessage={cancelMessage} useAccess={() => false} />)
+  expect(view.queryByRole('button', { name: '停止此请求' })).toBeNull()
+  view.rerender(<UserMessageNodeView {...viewProps(steeringData)} {...userSlots} cancelMessage={cancelMessage} useAccess={useAccess} />)
+  expect(view.queryByRole('button', { name: '停止此请求' })).toBeNull()
+  view.rerender(<UserMessageNodeView {...viewProps(userData)} {...userSlots} cancelMessage={cancelMessage} useAccess={useAccess} />)
+  expect(view.queryByRole('button', { name: '停止此请求' })).toBeNull()
 })

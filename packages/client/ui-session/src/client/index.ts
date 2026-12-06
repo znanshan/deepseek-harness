@@ -152,8 +152,8 @@ declare module '@deepseek-ai/dsh-client-ui-slots/client' {
     sessionId: SessionId
     /** Host-computed projection values addressed by projection key. */
     useProjection: UseProjection
-    /** Whether the current Peer may call `action` on this Session resource. */
-    useAccess: (action: RemoteEndpoint) => boolean
+    /** Endpoint access or the explicitly granted targeted cancellation UI hint for this Session. */
+    useAccess: (action: RemoteEndpoint | 'hint:session/cancel-targeted') => boolean
   }
 
   interface SessionMaybeStandardProps {
@@ -164,7 +164,7 @@ declare module '@deepseek-ai/dsh-client-ui-slots/client' {
     /** Host-computed projection values; every key is absent without a Session. */
     useProjection: UseProjection
     /** The bound Session's access answer; `undefined` without a Session, which callers treat as not allowed. */
-    useAccess: (action: RemoteEndpoint) => boolean | undefined
+    useAccess: (action: RemoteEndpoint | 'hint:session/cancel-targeted') => boolean | undefined
   }
 }
 

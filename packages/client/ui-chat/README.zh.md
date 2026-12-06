@@ -252,3 +252,5 @@ Markdown 文件、链接、图片、引用 chip 和工具文件控件将明确�
 无。
 
 </details>
+
+部署发布 `hint:session/cancel-targeted` 界面提示时，已持久化的用户消息旁会显示「停止此请求」。该操作通过当前 Session 提交这条消息的精确 ID。待发送和插话消息沿用原有操作，Host 在生效前复核权限与实际执行目标。

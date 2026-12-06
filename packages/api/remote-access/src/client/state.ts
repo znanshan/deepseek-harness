@@ -180,7 +180,7 @@ function answer(snapshot: AccessSnapshot, kind: string, id: string, action: stri
     case 'closed':
       return false
     case 'owner':
-      return true
+      return !action.startsWith('hint:')
     case 'granted': {
       const allowed = kind === GLOBAL_KEY ? snapshot.global : snapshot.resources.get(kind)?.get(id)
       return allowed?.has(action) ?? false
