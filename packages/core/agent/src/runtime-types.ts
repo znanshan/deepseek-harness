@@ -403,9 +403,9 @@ declare module '@deepseek-ai/cordis' {
     /**
      * The turn is about to close: the model owes no response (no live tool
      * calls, no fresh steering). Awaited before the boundary commits — a
-     * listener that objects steers (`agent.steer(...)`) and the machine
-     * re-reads its inbox: fresh steering runs another step, none closes the
-     * turn. Data decides, so listener order cannot change the outcome. The
+     * listener may supply turn-local input with `continueWith(...)`, which
+     * never enters the inbox or survives the turn. Ordinary steering still
+     * enters the next-step inbox. The turn closes when both are empty. The
      * inverse control (stop a tool loop early) is data too: a tool result
      * carrying `concludesTurn` ends the turn at its step. The conclusion
      * never short-circuits already-submitted next-step work: same-step
@@ -414,10 +414,17 @@ declare module '@deepseek-ai/cordis' {
      * @param payload.agent - the agent whose turn is at its stop boundary.
      * @param payload.turn - the turn about to close.
      * @param payload.signal - the current turn's explicit abort signal.
+     * @param payload.continueWith - submit input for this turn while dispatch is open.
      * Scope-filtered dispatch (`@deepseek-ai/dsh-scope`): agent-scoped listeners receive only that agent.
      * @mode serial
      */
-    'agent/turn-stopping'(this: Scoped<Agent>, payload: { agent: Agent; turn: number; signal: AbortSignal }): Promise<void> | void
+    'agent/turn-stopping'(this: Scoped<Agent>, payload: {
+      agent: Agent
+      turn: number
+      signal: AbortSignal
+      /** Supply input to the next step of this turn only, while the event remains open. */
+      continueWith(message: UserMessage): void
+    }): Promise<void> | void
     // ---- error notifications (emit) ----
     /**
      * A step or turn errored. The machine reports a failure here even when

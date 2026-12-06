@@ -284,11 +284,14 @@ export class ReactLoopAgent implements Agent {
     }
   }
 
-  private async preStep(target: InboxTarget, position: { turn: number; step: number }): Promise<PreparedStep> {
+  private async preStep(
+    target: InboxTarget, position: { turn: number; step: number }, continuation: readonly UserMessage[],
+  ): Promise<PreparedStep> {
     /* v8 ignore next -- private callers establish the running phase before proposing a step */
     if (this.phase.kind !== 'running') throw new Error(`agent "${this.id}": pre-step outside running phase`)
     const signal = this.phase.abort.signal
-    const claimed = this.inbox.claim(target, position.turn)
+    const queued = this.inbox.claim(target, position.turn)
+    const claimed = continuation.length === 0 ? queued : [...continuation, ...queued]
     const selection = this.model.current()
     if (selection === undefined) {
       throw new Error(`agent "${this.id}" has no provider/model: set AgentOptions.provider and AgentOptions.model or record a model selection`)
@@ -334,11 +337,13 @@ export class ReactLoopAgent implements Agent {
     phase.turn = turn
     let turnEnds: TurnEndReason | null = null
     let target: InboxTarget = 'next-turn'
+    const continuation: UserMessage[] = []
     try {
       while (true) {
         signal.throwIfAborted()
         const step = phase.step + 1
-        const decision = await this.preStep(target, { turn, step })
+        const decision = await this.preStep(target, { turn, step }, continuation)
+        continuation.length = 0
         if (decision.kind === 'reject') {
           turnEnds = { kind: 'blocked' }
           return false
@@ -382,10 +387,22 @@ export class ReactLoopAgent implements Agent {
         }
         signal.throwIfAborted()
         if (turnEnds && this.inbox.nextStep.length === 0) {
-          await this.dispatch.serial('agent/turn-stopping', { turn, signal })
+          let open = true
+          try {
+            await this.dispatch.serial('agent/turn-stopping', {
+              turn, signal,
+              continueWith(message) {
+                if (!open) throw new Error('turn stopping has already settled')
+                signal.throwIfAborted()
+                continuation.push(message)
+              },
+            })
+          } finally {
+            open = false
+          }
           signal.throwIfAborted()
         }
-        if (turnEnds && this.inbox.nextStep.length === 0) break
+        if (turnEnds && this.inbox.nextStep.length === 0 && continuation.length === 0) break
         target = 'next-step'
       }
     } catch (error: unknown) {
