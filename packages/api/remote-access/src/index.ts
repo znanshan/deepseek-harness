@@ -15,6 +15,7 @@ import {
   principalOf,
   type Principal,
   type PrincipalMap,
+  type PeerScope,
   type RemoteAccessResource,
 } from '@deepseek-ai/dsh-typert-protocol'
 import { REMOTE_ACCESS_SNAPSHOT_KEY } from './snapshot.ts'
@@ -278,6 +279,38 @@ export class RemoteAccessService extends TypertRemoteService {
     const current = (): boolean => !signal.aborted && !invocation.signal.aborted && !invocation.peer.signal.aborted
       && !this.lifetime.signal.aborted
       && this.policies.get(principal.kind) === entry
+    return this.observedCheck(entry, request, current)
+  }
+
+  /**
+   * Admit a validated concrete call owned outside Gateway. The trusted Host
+   * supplies the authenticated Peer, not a principal decoded from the body.
+   * Both qualifications must exist; the returned check is bound to the
+   * current policy generation and must approve each actual effect.
+   * @param peer - authenticated non-owner Peer.
+   * @param call - owner-validated action, exact resources and arguments.
+   * @param signal - request cancellation.
+   * @returns the effect check, or undefined on refusal.
+   */
+  async admitObservedCall(
+    peer: PeerScope, call: Omit<RemoteAccessRequest<Principal>, 'principal'>, signal: AbortSignal,
+  ): Promise<((effect: unknown) => boolean) | undefined> {
+    const principal = peer.principal
+    const entry = this.policies.get(principal.kind)
+    if (principal.kind === 'owner' || call.action === FOLLOW_ACTION || call.resources.length === 0
+      || entry?.policy.qualifyCall === undefined || entry.policy.qualifyObserved === undefined) return undefined
+    const request = { ...call, principal }
+    const current = (): boolean => !signal.aborted && !peer.signal.aborted && !this.lifetime.signal.aborted
+      && this.policies.get(principal.kind) === entry
+    if (!current()) return undefined
+    const decision = await this.admitCall(request, AbortSignal.any([signal, peer.signal]))
+    if (decision.kind !== 'allow' || !current()) return undefined
+    return this.observedCheck(entry, request, current)
+  }
+
+  private observedCheck(
+    entry: PolicyEntry, request: RemoteAccessRequest<Principal>, current: () => boolean,
+  ): (effect: unknown) => boolean {
     return (effect) => {
       try {
         if (!current() || this.decide(request).kind !== 'allow' || !current()) return false
@@ -289,7 +322,7 @@ export class RemoteAccessService extends TypertRemoteService {
         }
         return qualified.kind === 'allow' && current() && this.decide(request).kind === 'allow' && current()
       } catch (error) {
-        this.report(entry, `qualify effect for ${action}`, error)
+        this.report(entry, `qualify effect for ${request.action}`, error)
         return false
       }
     }

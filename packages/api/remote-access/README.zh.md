@@ -41,6 +41,8 @@ Gateway 依次从 `@Remote` 与 `@RemoteScope` 的 `resources` 读取函数、lo
 
 `admitCall(request, signal)` 在普通 grant 成立后、Gateway lookup 前执行可选的异步 `qualifyCall`，不能增加 grant；等待后须在同一 policy 登记下复查当前授权。`admitItem` 独立核定集合的 global action 和单项资源；无调用资格回调的 policy 保留同步过滤。`bindObservedAdmission` 将调用绑定到具体 owner 效果：声明任一资格回调的 policy 必须同步批准实际原生观察并复查当前授权；非法结果、异常、策略撤回或取消均拒绝。这些是附加 Host 检查，不新增 snapshot grant 或第二套 ACL。
 
+Gateway 之外的可信 Host 效果 owner 可使用 `admitObservedCall(peer, call, signal)`，提供已认证 Peer 及由 owner 校验的精确资源和参数。必须同时具备调用与效果资格核验，返回的同步检查绑定同一 policy 登记及 Peer／请求生命周期。缺少授权或资格、策略替换或撤权均不构成执行效果的权限。
+
 `session/attachment` 还由 Session Controller 限制为获准 Session 内的精确图片引用；全局附件存储本身不构成逐 Session 授权。见 [Session Controller](../session-controller/README.zh.md)。
 
 `bindings()`、condition 或 `explain()` 抛错时，本次判定以 `policy-failed` 拒绝；计算快照时，`bindings()` 抛错即该 principal 没有 grant，condition 抛错即该 action 不放行。有问题的规则因此不会破坏共享的 `$events` 事件源、快照流或页面渲染。每次 `invalidate()` 以及每次 policy 注册或撤回之后，服务日志对每个 policy 只报告第一次失败；此后该 policy 的失败不再记录，直到下一次上述变化。

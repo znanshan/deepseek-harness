@@ -121,6 +121,38 @@ describe('Connection exact Fetch routes', () => {
     await disposeRoute()
     await disposeFiber()
   })
+
+  it('keeps a restricted exact route separate from the owner handler and withdraws it with the route', async () => {
+    const { connection, dispose: disposeFiber } = await mounted()
+    const guest = connection.createPeer({ principal: GUEST })
+    const owner = vi.fn(async () => new Response('owner'))
+    let active: AbortSignal | undefined
+    const restricted = vi.fn(async (_request: Request, peer: PeerScope, signal: AbortSignal) => {
+      active = signal
+      return peer === guest && !signal.aborted ? new Response('restricted') : new Response(null, { status: 403 })
+    })
+    const remove = connection.fetch.register({
+      path: '/api/fixture.raw', methods: ['POST'], requestBody: 'streaming', fetch: owner, fetchRestricted: restricted,
+    })
+    const shared = connection.createSharedFetchHandler('/api')
+    const request = () => new Request('http://host/api/fixture.raw', { method: 'POST', body: 'fixture' })
+    expect(await (await shared.fetch(request(), guest)).text()).toBe('restricted')
+    expect(restricted).toHaveBeenCalledWith(expect.any(Request), guest, expect.any(AbortSignal))
+    expect(owner).not.toHaveBeenCalled()
+    expect(await (await shared.fetch(request(), connection.browserPeer)).text()).toBe('owner')
+    expect(restricted).toHaveBeenCalledTimes(1)
+    await guest.dispose()
+    expect(active?.aborted).toBe(true)
+    expect((await shared.fetch(request(), guest)).status).toBe(403)
+    expect(restricted).toHaveBeenCalledTimes(1)
+    const other = connection.createPeer({ principal: GUEST })
+    expect((await shared.fetch(request(), other)).status).toBe(403)
+    expect(active?.aborted).toBe(false)
+    await remove()
+    expect(active?.aborted).toBe(true)
+    expect((await shared.fetch(request(), connection.browserPeer)).status).toBe(404)
+    await disposeFiber()
+  })
 })
 
 describe('Connection in-process Peers', () => {

@@ -39,6 +39,8 @@ interface RegisteredFetchRoute {
   readonly methods: ReadonlySet<string>
   readonly requestBody: ConnectionFetchRoute['requestBody']
   readonly fetch: ConnectionFetchRoute['fetch']
+  readonly fetchRestricted?: ConnectionFetchRoute['fetchRestricted']
+  readonly lifetime: AbortController
 }
 
 interface ConnectionServerResponse {
@@ -152,9 +154,14 @@ export class HostConnectionService extends Service implements HostConnectionHand
         const pathname = new URL(request.url).pathname
         const route = this.fetchRoutes.get(pathname)
         if (route?.methods.has(request.method) === true) {
-          // Exact routes bypass Gateway access checks, so only the owner reaches them.
+          // Exact routes bypass Gateway; never send a non-owner to the owner handler.
           // oxlint-disable-next-line typescript/no-unnecessary-condition -- other packages merge non-owner kinds into PrincipalMap.
-          if (peer.principal.kind !== 'owner') return Promise.resolve(new Response('forbidden', { status: 403 }))
+          if (peer.principal.kind !== 'owner') {
+            if (route.fetchRestricted === undefined || peer.signal.aborted || request.signal.aborted || route.lifetime.signal.aborted) {
+              return Promise.resolve(new Response('forbidden', { status: 403 }))
+            }
+            return route.fetchRestricted(request, peer, AbortSignal.any([request.signal, peer.signal, route.lifetime.signal]))
+          }
           return route.fetch(request)
         }
         const endpoint = endpointFromPath(channel, pathname)
@@ -176,13 +183,15 @@ export class HostConnectionService extends Service implements HostConnectionHand
       methods: new Set(route.methods),
       requestBody: route.requestBody,
       fetch: route.fetch,
+      ...(route.fetchRestricted === undefined ? {} : { fetchRestricted: route.fetchRestricted }),
+      lifetime: new AbortController(),
     }
     return owner.effect(() => {
       if (this.fetchRoutes.has(route.path)) {
         throw new Error(`connection: exact Fetch route ${JSON.stringify(route.path)} is already registered`)
       }
       this.fetchRoutes.set(route.path, registered)
-      return () => { this.fetchRoutes.delete(route.path) }
+      return () => { registered.lifetime.abort(); this.fetchRoutes.delete(route.path) }
     }, `client-connection: ${route.path} Fetch route`)
   }
 
