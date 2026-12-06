@@ -157,12 +157,17 @@ export class ReactLoopInbox implements InboxContract {
 
   /**
    * Return the batch claimed for an unopened step to the next-turn head when
-   * the turn ends before `step/start`, unless {@link clear} discarded it.
+   * the turn ends before `step/start`, unless {@link discardClaims} marked it for discard.
    * Call before `turn/end` settles the claim.
    * @throws when the Session refuses the return; the claim stays settled by `turn/end`.
    */
   returnClaims(): void {
     if (!this.claimDiscarded) this.returnClaim('pending')
+  }
+
+  /** Mark the current claim for discard at turn settlement without changing pending queues. */
+  discardClaims(): void {
+    this.claimDiscarded = true
   }
 
   /** Return the claim an interrupted turn left for an unopened step; a no-op after a completed turn. */
@@ -187,7 +192,7 @@ export class ReactLoopInbox implements InboxContract {
 
   /** Durably cancel all pending input, clearing next-step before next-turn. */
   clear(): void {
-    this.claimDiscarded = true
+    this.discardClaims()
     this.splice('next-step', 0, this.nextStep.length, [])
     this.splice('next-turn', 0, this.nextTurn.length, [])
   }
