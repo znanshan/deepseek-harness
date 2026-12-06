@@ -110,6 +110,15 @@ export class JsonlSessionHandle implements SessionHandle {
     return this.state.inheritedEventCount
   }
 
+  /** The routed checkpoint must cover the live prefix captured at dispatch. */
+  async flushRoutedPrefix(required: SessionLogOffset): Promise<void> {
+    await this.drainLive()
+    if (this.state.cursor < required) {
+      throw new Error(`session "${this.id}": routed writer missing required prefix (${this.state.cursor} < ${required})`)
+    }
+    await this.flush()
+  }
+
   /** Completion of an already-started close, including its final durability drain. */
   get closeCompletion(): Promise<void> | undefined { return this.closing }
 
@@ -561,7 +570,7 @@ export class JsonlBackendTracker {
    * @param ctx - the backend's resource-owning context.
    * @returns the disposer to run after persistence consumers finish unloading.
    */
-  install(ctx: Context): () => Promise<void> {
+  install(ctx: Context, hasStoredSession: (id: SessionId) => Promise<boolean>): () => Promise<void> {
     const { writers, openHandles, name } = this
     return ctx.effect(function* () {
       yield async () => {
@@ -580,13 +589,17 @@ export class JsonlBackendTracker {
           ctx.logger.warn(`session-persistence: background write for session "${session.id}" failed (buffered events retained): ${String(error)}`)
         })
       })
-      yield ctx.on('session/flush', (session: Session) => {
+      yield ctx.on('session/flush', async (session: Session) => {
+        const required = session.seq
         const writer = writers.get(session.id)
-        if (writer === null || writer === undefined) return undefined
-        return (async () => {
-          await writer.drainLive()
-          await writer.flush()
-        })()
+        if (writer === null || writer === undefined) {
+          if (writer === null || await hasStoredSession(session.id) || writers.has(session.id)) {
+            throw new Error(`session "${session.id}": no active routed writer for checkpoint`)
+          }
+          return
+        }
+        await writer.flushRoutedPrefix(required)
+        if (writers.get(session.id) !== writer) throw new Error(`session "${session.id}": routed writer changed during checkpoint`)
       })
       yield ctx.on('session/disposed', (session: Session) => {
         const writer = writers.get(session.id)

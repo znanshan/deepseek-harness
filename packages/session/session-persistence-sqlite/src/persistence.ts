@@ -84,7 +84,7 @@ export class SqliteSessionPersistence extends SessionPersistence {
     this.jsonl = jsonl
     this.migration = new LegacySessionMigration(jsonl, this.sqlite,
       async id => await this.selected(id) !== undefined, id => this.publish(id))
-    this.sqlite.install(owner, () => this.migration.close())
+    this.sqlite.install(owner, () => this.migration.close(), async id => await this.stat(id) !== undefined)
   }
 
   /**

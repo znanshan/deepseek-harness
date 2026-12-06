@@ -108,6 +108,8 @@ The provider also carries an internal worker-backed `compactStorage()` method (`
 
 Direct append, live Session events and durability checkpoints use the same handle. `flush()` drains pending events; writer close and provider disposal finish admitted writes before releasing ownership. An automatic write failure retains its pending batch and pauses automatic writes; the next explicit checkpoint retries and reports any remaining failure.
 
+A routed Session checkpoint captures the live sequence before waiting, drains the writer, and checks the stored event count before materializing. A missing route for an existing stored identity (including retained legacy storage), an insufficient prefix or a route change rejects; an absent identity with no writer remains a memory-only no-op. The count check alone does not prove exact physical-generation continuity.
+
 Concurrent writers share a transaction when their encoded batches are queued together. Each batch has its own savepoint: a batch-local failure rejects that batch while its peers commit, but an error that ends the transaction rejects the whole group. Routing publication follows commit and settles each batch independently. An unknown commit or rollback result makes the provider unusable until restart.
 
 -----

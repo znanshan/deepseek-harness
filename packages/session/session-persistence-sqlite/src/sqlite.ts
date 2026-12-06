@@ -1432,7 +1432,7 @@ export class SqliteStore {
    * @param ctx - owning parent scope, disposed after injected consumers.
    * @param beforeClose - optional admitted-import settlement before handle teardown.
    */
-  install(ctx: Context, beforeClose?: () => Promise<void>): void {
+  install(ctx: Context, beforeClose?: () => Promise<void>, hasStoredSession = async (id: SessionId) => await this.stat(id) !== undefined): void {
     ctx.effect(() => async () => { await beforeClose?.(); await this.close() })
     ctx.on('session/event', (session, event) => {
       const handle = this.writers.get(session.id)
@@ -1440,7 +1440,18 @@ export class SqliteStore {
         ctx.logger.error(`SQLite persistence failed for ${session.id}: ${String(error)}`)
       })
     })
-    ctx.on('session/flush', session => this.writers.get(session.id)?.flush())
+    ctx.on('session/flush', async session => {
+      const required = session.seq
+      const writer = this.writers.get(session.id)
+      if (writer === undefined) {
+        if (this.creating.has(session.id) || await hasStoredSession(session.id) || this.writers.has(session.id)) {
+          throw new Error(`session "${session.id}": no active routed writer for checkpoint`)
+        }
+        return
+      }
+      await writer.flushRoutedPrefix(required)
+      if (this.writers.get(session.id) !== writer) throw new Error(`session "${session.id}": routed writer changed during checkpoint`)
+    })
     ctx.on('session/disposed', (session) => {
       const handle = this.writers.get(session.id)
       if (handle !== undefined) void handle.close().catch((error: unknown) => {
@@ -1603,6 +1614,17 @@ export class SqliteSessionHandle implements SessionHandle {
         throw error
       }
     }, options?.signal)
+  }
+
+  /** Check the actual stored event count before materializing the routed writer. */
+  async flushRoutedPrefix(required: SessionLogOffset): Promise<void> {
+    this.check()
+    await this.drainLive()
+    const snapshot = await this.store.stat(this.id)
+    if (snapshot === undefined || (snapshot.eventCount ?? 0) < required) {
+      throw new Error(`session "${this.id}": routed writer missing required prefix`)
+    }
+    await this.flush()
   }
 
   async flush(options?: SessionHandleFlushOptions): Promise<void> {

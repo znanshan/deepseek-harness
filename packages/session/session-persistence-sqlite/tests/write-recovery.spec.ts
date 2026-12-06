@@ -24,6 +24,43 @@ async function fixture() {
   return { ctx, root }
 }
 
+it('refuses an existing stored identity with no active writer', async () => {
+  const { ctx } = await fixture()
+  const session = await createLiveSession(ctx, { id: SessionId('missing-route') })
+  const writer = await ctx.sessionPersistence.create(session.header)
+  session.append('turn/start', { turn: 1 })
+  expect(await ctx.sessions.flush(session)).toBe(true)
+  await writer.close()
+  const before = await ctx.sessionPersistence.stat(session.id)
+  session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+  await expect(ctx.sessions.flush(session)).rejects.toThrow(/no active routed writer/)
+  expect(await ctx.sessionPersistence.stat(session.id)).toEqual(before)
+  await using reader = await ctx.sessionPersistence.open(session.id, 'read')
+  expect((await reader.read()).events).toHaveLength(1)
+})
+
+it('refuses a writer that missed the required live prefix before materialization', async () => {
+  const { ctx } = await fixture()
+  const session = await createLiveSession(ctx, { id: SessionId('missing-prefix') })
+  session.append('turn/start', { turn: 1 })
+  await using writer = await ctx.sessionPersistence.create(session.header)
+  const before = await ctx.sessionPersistence.stat(session.id)
+  await expect(ctx.sessions.flush(session)).rejects.toThrow(/missing required prefix/)
+  expect(await ctx.sessionPersistence.stat(session.id)).toEqual(before)
+  await writer.append(session.snapshotEvents())
+  expect(await ctx.sessions.flush(session)).toBe(true)
+  await using reader = await ctx.sessionPersistence.open(session.id, 'read')
+  expect((await reader.read()).events).toEqual(session.snapshotEvents())
+})
+
+it('retains the memory-only checkpoint no-op for an absent stored identity', async () => {
+  const { ctx } = await fixture()
+  const session = await createLiveSession(ctx, { id: SessionId('memory-only') })
+  session.append('turn/start', { turn: 1 })
+  expect(await ctx.sessions.flush(session)).toBe(true)
+  expect(await ctx.sessionPersistence.stat(session.id)).toBeUndefined()
+})
+
 it('persists live events arriving while close drains an earlier batch', async () => {
   const { ctx } = await fixture()
   const session = await createLiveSession(ctx, { id: SessionId('close-live-events') })

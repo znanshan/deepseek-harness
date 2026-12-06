@@ -1984,11 +1984,12 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
   // Keep this generator synchronous so thenable disposers are registered as functions, not awaited.
   ctx.effect(function* () {
     const tracker = new JsonlBackendTracker(name)
-    yield tracker.install(ctx)
+    let backend!: JsonlSessionPersistence
+    yield tracker.install(ctx, async id => await backend.stat(id) !== undefined)
     service = ctx.plugin({
       name: 'session-persistence-jsonl-service',
       apply(serviceCtx: Context) {
-        new JsonlSessionPersistence(serviceCtx, config, tracker)
+        backend = new JsonlSessionPersistence(serviceCtx, config, tracker)
       },
     })
     yield service.dispose
