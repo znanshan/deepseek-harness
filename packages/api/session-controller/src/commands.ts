@@ -668,10 +668,23 @@ export class SessionCommandController {
       signal?.throwIfAborted()
       if (original == null || !this.matchPromptRequest(original, acceptedSource)
         || persistence === undefined || persistence.identity !== persistenceIdentity) throw unknown()
-      // Human-first processing may append the source and presentation separately.
-      // Bound confirmation to three complete observations (two rechecks).
+      const confirmTarget = (): void => {
+        signal?.throwIfAborted()
+        checkTarget()
+        if (this.ctx.get('sessionPersistence')?.identity !== persistenceIdentity
+          || this.ctx.sessions.get(session.id) !== session || this.ctx.agents.get(agent.id) !== agent
+          || this.findPromptRequest(session, requestId) !== original) throw unknown()
+      }
+      const receipt = (): SessionPromptValue => ({ accepted: true, durable: {
+        messageId: original.messageId, seq: original.event.seq, requestProof: proof,
+      } })
+      // Backends without an exact routed readback use the bounded revision fallback.
       for (let attempt = 0; attempt < 3; attempt++) {
         if (!await this.ctx.sessions.flush(session)) throw unknown()
+        if (attempt === 0 && await persistence.confirmRoutedEvent(session, original.event, signal) === true) {
+          confirmTarget()
+          return receipt()
+        }
         const observedSeq = session.seq
         const before = await persistence.stat(session.id)
         if (before?.formatStatus !== 'current') throw unknown()
@@ -686,17 +699,9 @@ export class SessionCommandController {
         // physical generation between the initial barrier and readback.
         if (!await this.ctx.sessions.flush(session)) throw unknown()
         const after = await persistence.stat(session.id)
-        signal?.throwIfAborted()
-        checkTarget()
-        if (after?.formatStatus !== 'current'
-          || this.ctx.get('sessionPersistence')?.identity !== persistenceIdentity
-          || this.ctx.sessions.get(session.id) !== session || this.ctx.agents.get(agent.id) !== agent
-          || this.findPromptRequest(session, requestId) !== original) throw unknown()
-        if (before.revision === after.revision) {
-          return { accepted: true, durable: {
-            messageId: original.messageId, seq: original.event.seq, requestProof: proof,
-          } }
-        }
+        confirmTarget()
+        if (after?.formatStatus !== 'current') throw unknown()
+        if (before.revision === after.revision) return receipt()
         // A live append can race the readback. Re-run the exact writer and
         // revision barriers within the bound; a revision change alone proves nothing.
         if (session.seq <= observedSeq) throw unknown()

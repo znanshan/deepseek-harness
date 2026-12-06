@@ -521,12 +521,128 @@ describe('Session file uploads', () => {
     }
   })
 
+  it.each(['none', 'zstd'] as const)('confirms the original %s receipt while new live events arrive during physical readback', async (compression) => {
+    const { ctx, controller, agent, followup } = await uploadHarness()
+    const root = await mkdtemp(join(tmpdir(), 'prompt-routed-readback-'))
+    await ctx.plugin(JsonlSessionPersistence, { root, compression })
+    const writer = await ctx.sessionPersistence.create(agent.session.header)
+    // Inject ordinary live events at the actual physical read boundary, not
+    // fake revisions or delayed model execution.
+    const backend = ctx.sessionPersistence
+    if (!(backend instanceof JsonlSessionPersistence.JsonlSessionPersistence)) throw new Error('expected JSONL provider')
+    const read = backend.readStoredLog.bind(backend)
+    let appended = 0
+    const contention = vi.spyOn(backend, 'readStoredLog').mockImplementation(async (...args) => {
+      const result = await read(...args)
+      if (appended < 8) {
+        agent.session.append('user/message', createUserMessage({
+          content: [{ type: 'text', text: 'ordinary concurrent event' }],
+          source: { kind: 'user', rpcId: `routed-append-${++appended}` as SessionRequestId },
+        }), { surfaceOp: 'append' })
+      }
+      return result
+    })
+    try {
+      const request = { ...promptRequest([{ type: 'text', text: 'durable once' }]), durability: 'required' as const }
+      const result = await controller.prompt(request, USER_SOURCE)
+      expect(result).toEqual({ accepted: true, durable: {
+        messageId: agent.inbox.nextTurn[0]!.id, seq: 0, requestProof: expect.stringMatching(/^v1:[a-f0-9]{64}$/),
+      } })
+      expect(appended).toBeGreaterThan(0)
+      expect(followup).toHaveBeenCalledOnce()
+      contention.mockRestore()
+      await ctx.sessions.flush(agent.session)
+      await using reader = await ctx.sessionPersistence.open(agent.id, 'read')
+      expect((await reader.read()).events).toEqual(agent.session.snapshotEvents())
+    } finally {
+      contention.mockRestore()
+      await writer.close()
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it.each(['none', 'zstd'] as const)('refuses a %s physical generation substitution during routed readback', async (compression) => {
+    const { ctx, controller, agent, followup } = await uploadHarness()
+    const root = await mkdtemp(join(tmpdir(), 'prompt-routed-replaced-'))
+    await ctx.plugin(JsonlSessionPersistence, { root, compression })
+    const writer = await ctx.sessionPersistence.create(agent.session.header)
+    const backend = ctx.sessionPersistence
+    if (!(backend instanceof JsonlSessionPersistence.JsonlSessionPersistence)) throw new Error('expected JSONL provider')
+    const read = backend.readStoredLog.bind(backend)
+    let substituted: string | undefined
+    const replacement = vi.spyOn(backend, 'readStoredLog').mockImplementationOnce(async (...args) => {
+      const stored = await read(...args)
+      const path = args[0]
+      const bytes = await readFile(path)
+      await rename(path, path + '.displaced')
+      await writeFile(path, bytes)
+      substituted = path
+      return stored
+    })
+    const fallback = vi.spyOn(ctx.sessionPersistence, 'stat')
+    try {
+      const request = { ...promptRequest([{ type: 'text', text: 'durable once' }]), durability: 'required' as const }
+      await expect(controller.prompt(request, USER_SOURCE)).rejects.toMatchObject({ code: 'session/request-unknown' })
+      expect(substituted).toBeDefined()
+      expect(await readFile(substituted!)).toEqual(await readFile(substituted! + '.displaced'))
+      expect(fallback).not.toHaveBeenCalled()
+      expect(followup).toHaveBeenCalledOnce()
+    } finally {
+      replacement.mockRestore()
+      fallback.mockRestore()
+      await writer.close()
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it.each([
+    ['none', 'revoked'], ['zstd', 'revoked'], ['none', 'aborted'], ['zstd', 'aborted'],
+  ] as const)('keeps the original %s acceptance UNKNOWN when routed readback is %s', async (compression, scenario) => {
+    const { ctx, controller, agent, followup } = await uploadHarness()
+    const root = await mkdtemp(join(tmpdir(), 'prompt-routed-withdrawn-'))
+    await ctx.plugin(JsonlSessionPersistence, { root, compression })
+    const writer = await ctx.sessionPersistence.create(agent.session.header)
+    const backend = ctx.sessionPersistence
+    if (!(backend instanceof JsonlSessionPersistence.JsonlSessionPersistence)) throw new Error('expected JSONL provider')
+    const read = backend.readStoredLog.bind(backend)
+    let permitted = true
+    const abort = new AbortController()
+    const withdrawal = vi.spyOn(backend, 'readStoredLog').mockImplementationOnce(async (...args) => {
+      const stored = await read(...args)
+      if (scenario === 'revoked') permitted = false
+      else abort.abort()
+      return stored
+    })
+    try {
+      const request = { ...promptRequest([{ type: 'text', text: 'durable once' }]), durability: 'required' as const }
+      await expect(controller.prompt(request, USER_SOURCE, () => permitted, abort.signal))
+        .rejects.toMatchObject({ code: 'session/request-unknown' })
+      expect(withdrawal).toHaveBeenCalledOnce()
+      expect(followup).toHaveBeenCalledOnce()
+      const message = agent.inbox.nextTurn[0]!
+      const source = message.source
+      if (!('requestProof' in source) || source.requestProof === undefined) throw new Error('missing original proof')
+      permitted = true
+      await expect(controller.reconcilePrompt({
+        sessionId: agent.id, requestId: request.requestId, mode: 'reconcile', requestProof: source.requestProof,
+      }, USER_SOURCE, () => permitted)).resolves.toEqual({
+        accepted: true, durable: { messageId: message.id, seq: 0, requestProof: source.requestProof },
+      })
+      expect(followup).toHaveBeenCalledOnce()
+    } finally {
+      withdrawal.mockRestore()
+      await writer.close()
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
   it.each([
     ['none', 1], ['zstd', 1], ['none', 2], ['zstd', 2],
-  ] as const)('confirms an original receipt across %s log append windows (%d)', async (compression, windows) => {
+  ] as const)('confirms an original receipt via fallback across %s log append windows (%d)', async (compression, windows) => {
     const { ctx, controller, agent, followup } = await uploadHarness()
     const root = await mkdtemp(join(tmpdir(), 'prompt-durable-append-'))
     await ctx.plugin(JsonlSessionPersistence, { root, compression })
+    const unsupported = vi.spyOn(ctx.sessionPersistence, 'confirmRoutedEvent').mockResolvedValue(undefined)
     const writer = await ctx.sessionPersistence.create(agent.session.header)
     const stat = ctx.sessionPersistence.stat.bind(ctx.sessionPersistence)
     let appended = 0
@@ -554,15 +670,17 @@ describe('Session file uploads', () => {
       expect((await reader.read(0, windows + 1)).events).toEqual(agent.session.snapshotEvents().slice(0, windows + 1))
     } finally {
       snapshot.mockRestore()
+      unsupported.mockRestore()
       await writer.close()
       await rm(root, { recursive: true, force: true })
     }
   })
 
-  it.each(['none', 'zstd'] as const)('keeps UNKNOWN when %s confirmation never reaches a stable revision', async (compression) => {
+  it.each(['none', 'zstd'] as const)('keeps UNKNOWN when %s fallback confirmation never reaches a stable revision', async (compression) => {
     const { ctx, controller, agent, followup } = await uploadHarness()
     const root = await mkdtemp(join(tmpdir(), 'prompt-durable-churn-'))
     await ctx.plugin(JsonlSessionPersistence, { root, compression })
+    const unsupported = vi.spyOn(ctx.sessionPersistence, 'confirmRoutedEvent').mockResolvedValue(undefined)
     const writer = await ctx.sessionPersistence.create(agent.session.header)
     const stat = ctx.sessionPersistence.stat.bind(ctx.sessionPersistence)
     let appended = 0
@@ -582,15 +700,17 @@ describe('Session file uploads', () => {
       expect(followup).toHaveBeenCalledOnce()
     } finally {
       snapshot.mockRestore()
+      unsupported.mockRestore()
       await writer.close()
       await rm(root, { recursive: true, force: true })
     }
   })
 
-  it.each(['none', 'zstd'] as const)('refuses a %s generation substitution even after a live append', async (compression) => {
+  it.each(['none', 'zstd'] as const)('refuses a %s generation substitution during fallback even after a live append', async (compression) => {
     const { ctx, controller, agent, followup } = await uploadHarness()
     const root = await mkdtemp(join(tmpdir(), 'prompt-durable-generation-'))
     await ctx.plugin(JsonlSessionPersistence, { root, compression })
+    const unsupported = vi.spyOn(ctx.sessionPersistence, 'confirmRoutedEvent').mockResolvedValue(undefined)
     const writer = await ctx.sessionPersistence.create(agent.session.header)
     const stat = ctx.sessionPersistence.stat.bind(ctx.sessionPersistence)
     let substituted: string | undefined
@@ -619,6 +739,7 @@ describe('Session file uploads', () => {
       expect(followup).toHaveBeenCalledOnce()
     } finally {
       snapshot.mockRestore()
+      unsupported.mockRestore()
       await writer.close()
       await rm(root, { recursive: true, force: true })
     }

@@ -37,6 +37,31 @@ describe.each(['none', 'zstd'] as const)('routed checkpoint (%s)', (compression)
     } finally { await dispose() }
   })
 
+  it('confirms only an exact checkpointed event on the matching live route', async () => {
+    const { ctx, root, dispose } = await harness()
+    try {
+      const session = await createLiveSession(ctx, { id: SessionId('exact-routed-event') })
+      const writer = await ctx.sessionPersistence.create(session.header)
+      session.append('turn/start', { turn: 1 })
+      const event = (await session.readEvents())[0]!
+      const prove = () => ctx.sessionPersistence.confirmRoutedEvent(session, event)
+      const path = generationLogPath(root, session.header.cwd, session.id, session.header.version, compression)
+      await expect(prove()).rejects.toThrow(/not an admitted routed checkpoint/)
+      await expect(readFile(path)).rejects.toMatchObject({ code: 'ENOENT' })
+      await ctx.sessions.flush(session)
+      const bytes = await readFile(path)
+      await expect(prove()).resolves.toBe(true)
+      await expect(ctx.sessionPersistence.confirmRoutedEvent(session, { ...event, time: event.time + 1 }))
+        .rejects.toThrow(/not an admitted routed checkpoint/)
+      await expect(ctx.sessionPersistence.confirmRoutedEvent(session, event, AbortSignal.abort()))
+        .rejects.toMatchObject({ name: 'AbortError' })
+      expect(await readFile(path)).toEqual(bytes)
+      await writer.close()
+      await expect(prove()).rejects.toThrow(/no matching routed writer/)
+      expect(await readFile(path)).toEqual(bytes)
+    } finally { await dispose() }
+  })
+
   it('never transfers the old writer to another live object with the same id and header', async () => {
     const { ctx, root, dispose } = await harness()
     try {

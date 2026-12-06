@@ -121,6 +121,30 @@ export class JsonlSessionHandle implements SessionHandle {
     return this.state.inheritedEventCount
   }
 
+  /** Confirm one checkpointed event on the existing mutation chain and physical writer. */
+  async confirmRoutedEvent(session: Session, event: SessionEvent, signal?: AbortSignal): Promise<void> {
+    await this.run('confirm routed event', async () => {
+      signal?.throwIfAborted()
+      this.assertRecoveryAdmitted()
+      if (!this.ownsLive(session) || !this.state.materialized || event.seq >= this.state.cursor
+        || this.state.tornTruncateTo !== undefined || this.state.recoveredTail !== undefined
+        || !isDeepStrictEqual(await session.readEvents(SessionLogOffset(event.seq), SessionLogOffset(event.seq + 1)), [event])) {
+        throw new Error('event is not an admitted routed checkpoint')
+      }
+      await this.storage.confirmWriteBarrier(this.header)
+      await this.verifyLivePrefix(session)
+      const path = await this.storage.resolveCurrentLog(this.id, signal)
+      if (path === undefined) throw new SessionPersistenceNotFoundError(this.id)
+      const stored = await this.storage.readStoredLog(path, this.id, signal)
+      if (stored.events.length !== this.state.cursor || !isDeepStrictEqual(stored.events[event.seq], event)) {
+        throw new Error('stored checkpoint differs from the routed event')
+      }
+      await this.storage.confirmWriteBarrier(this.header)
+      signal?.throwIfAborted()
+      this.assertOpen('confirm routed event')
+    })
+  }
+
   /** Bind once to the exact live Session lifecycle. */
   bindLive(session: Session): boolean {
     if (this.state.guardedRecovery === true) return false
@@ -566,6 +590,16 @@ export class JsonlBackendTracker {
    */
   pendingOf(id: SessionId): PendingSession | undefined {
     return this.pending.get(id)
+  }
+
+  /** Confirm on the current exact route, without acquiring another writer. */
+  async confirmRoutedEvent(session: Session, event: SessionEvent, signal?: AbortSignal): Promise<void> {
+    const writer = this.writers.get(session.id)
+    if (!writer?.ownsLive(session)) throw new Error('no matching routed writer for event confirmation')
+    await writer.confirmRoutedEvent(session, event, signal)
+    if (this.writers.get(session.id) !== writer || !writer.ownsLive(session)) {
+      throw new Error('routed writer changed during event confirmation')
+    }
   }
 
   /**

@@ -33,7 +33,7 @@ kind: "package-reference"
 
 ### 服务提供什么
 
-挂载后端后，五个服务方法寻址已存储会话：
+挂载后端后，服务提供以下已存储会话操作：
 
 ```text
 const handle = await ctx.sessionPersistence.create(header)     // store a new session, take write ownership
@@ -45,6 +45,8 @@ await ctx.sessionPersistence.flush()                           // backend-wide d
 ```
 
 服务级 `flush()` 排空每个活跃写句柄已路由的事件并把其会话实体化，效果与各句柄自己的 `flush` 完全相同；失败按会话聚合为一个 `AggregateError` 而不中途放弃清扫，清扫途中被关闭的句柄视同已 flush，因为 close 本身会持久排空。
+
+精确 live Session 检查点持久化后，支持该证明的后端可通过 `confirmRoutedEvent(session, event, signal?)` 在既有 writer 的串行变更链上确认原始存储事件，并在读取前后核对物理所有权。`true` 表示确认，仅不支持该证明的后端返回 `undefined`。缺失路由、内容不匹配、所有权丢失或取消均拒绝；证明不激活会话、不取得写所有权、不追加事件。
 
 `create(header, { source, inheritedEventCount })` 持久保存完整的 fork 历史后才返回写句柄。`source.events` 从 seq 0 起：截至不包含末端位置的 `source.endSeq` 的父会话已存储前缀，其后是子会话事件；`header.isSeeded` 为 true 时，这些事件在 `inheritedEventCount` 处包含继承标记。共享前缀的后端要求父会话存在且至少持久化了 `endSeq` 个事件，并只写入其余部分；复制的后端写入全部事件。父会话后续追加不会改变子会话。来源字段和创建失败见 [`SessionPersistenceCreateOptions`](src/index.ts)。
 
