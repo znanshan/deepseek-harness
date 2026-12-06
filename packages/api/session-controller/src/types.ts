@@ -283,7 +283,7 @@ export interface SessionPromptValue {
 
 /** Durable image read request. */
 export interface SessionAttachmentRequest {
-  /** Gateway permission scope only; neither Session existence nor its image references are checked. */
+  /** Session permission scope; non-owner reads require a durable image occurrence in this Session. */
   readonly sessionId: SessionId
   readonly attachment: ImageAttachmentRef
 }

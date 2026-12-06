@@ -181,7 +181,7 @@ export class RemoteAccessService extends TypertRemoteService {
   }
 
   /**
-   * Gateway-only: decide one request whose resources the Gateway resolved.
+   * Decide one validated Gateway request, or a concrete effect its trusted Host owner resolved.
    * The owner is allowed, and so is `remoteAccess/follow`: every Peer reads
    * its own snapshot. Otherwise the action is allowed only when, on every
    * listed resource, some binding of the principal's policy names that
