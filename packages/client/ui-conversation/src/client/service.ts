@@ -284,7 +284,6 @@ export class ConversationController extends Service implements IConversation {
     )
     // The composer owns the attachments until the Host accepts the prompt.
     const ownership = { accepted: false, retiredUnobserved: false }
-    const acceptance = Promise.withResolvers<undefined>()
     const submission = session.beginSubmission({
       mode,
       text,
@@ -292,7 +291,6 @@ export class ConversationController extends Service implements IConversation {
       onAccept: () => {
         ownership.accepted = true
         accept?.()
-        acceptance.resolve(undefined)
       },
       onRetire: (settlement) => {
         if (settlement.reason === 'observed') this.settleSubmittedAttachments(session.sessionId, attachments, settlement)
@@ -309,10 +307,9 @@ export class ConversationController extends Service implements IConversation {
       submission.abandon()
       throw error
     }
-    // An Inbox row can show the acceptance before the receipt; a receipt that fails afterwards changes
-    // nothing here because the Host already holds the message.
-    const result = await Promise.race([session.prompt(content, mode, signal, submission.requestId), acceptance.promise])
-    if (result !== undefined && !result.ok) return { kind: 'error' }
+    // Visual acceptance is not an RPC acknowledgement.
+    const result = await session.prompt(content, mode, signal, submission.requestId)
+    if (!result.ok) return { kind: 'error' }
     ownership.accepted = true
     // An accepted prompt whose echo already retired unobserved, as when its queue entry was removed.
     if (ownership.retiredUnobserved) this.releaseDraftAttachments(attachments)

@@ -157,6 +157,7 @@ export class Session implements SessionFace {
     admitted?: readonly (ImageAttachmentRef | FileAttachmentRef)[]
     /** Whether the Host accepted the prompt; the echo is published only from then on. */
     accepted: boolean
+    acknowledged: boolean
     readonly onAccept?: (() => void) | undefined
     readonly onRetire?: ((retirement: PendingSubmissionRetirement) => void) | undefined
     retiring: boolean
@@ -252,7 +253,7 @@ export class Session implements SessionFace {
       attachments: input.attachments,
     }]
     this.submissionSettlements.set(requestId, {
-      placement, accepted: false, onAccept: input.onAccept, onRetire: input.onRetire, retiring: false,
+      placement, accepted: false, acknowledged: false, onAccept: input.onAccept, onRetire: input.onRetire, retiring: false,
     })
     return { requestId, abandon: () => { this.retireFailedSubmission(requestId) } }
   }
@@ -274,6 +275,8 @@ export class Session implements SessionFace {
     signal?: AbortSignal,
     requestId?: SessionRequestId,
   ): Promise<RemoteResult<{ accepted: true }>> {
+    // Retain the submitter's ACK callback independently of visual retirement.
+    const settlement = requestId === undefined ? undefined : this.submissionSettlements.get(requestId)
     this.promptError = null
     this.lastAgentError = null
     // Before the first await, so a turn observed ahead of the receipt clears it.
@@ -313,19 +316,23 @@ export class Session implements SessionFace {
     }
     if (!result.ok) {
       // Rejection must leave a first prompt blank and eligible for workspace reuse.
-      if (firstPrompt) this.firstPromptPendingTurn = false
+      if (firstPrompt && !settlement?.accepted) this.firstPromptPendingTurn = false
       if (requestId !== undefined) this.retireFailedSubmission(requestId)
       this.promptError = { op: 'send', error: result.error }
       this.notifier.markDirty()
       return result
     }
-    this.acceptPrompt(requestId)
+    if (!settlement?.accepted && !settlement?.retiring) this.acceptPrompt(requestId)
+    if (settlement !== undefined && !settlement.acknowledged) {
+      settlement.acknowledged = true
+      settlement.onAccept?.()
+    }
     return result
   }
 
   /**
    * Apply the Host's acceptance of one prompt: publish its echo, move a blank
-   * Session to engaging, and tell the submitter. The prompt receipt and an
+   * Session to engaging. The prompt receipt and an
    * Inbox row carrying the prompt's request id both prove acceptance.
    * Whichever arrives first publishes the echo; a later proof for an echo
    * still pending changes nothing.
@@ -342,7 +349,6 @@ export class Session implements SessionFace {
     this.blankBit = false
     this.notifier.markDirty()
     this.options.onEngaged?.(this)
-    settlement?.onAccept?.()
   }
 
   /**

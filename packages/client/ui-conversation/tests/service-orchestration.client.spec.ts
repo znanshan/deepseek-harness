@@ -756,7 +756,7 @@ describe('sendSession submission echo', () => {
     await b.runtime.dispose()
   })
 
-  it('reports success once the Session accepts the prompt, ahead of a receipt that later fails', async () => {
+  it('waits for the actual RPC outcome rather than reporting premature success', async () => {
     const b = await echoBench()
     try {
       const session = b.runtime.sessions.binding('s1')!.session
@@ -766,13 +766,15 @@ describe('sendSession submission echo', () => {
       const sending = b.root.sendSession(session, '收件箱先到', [], 'queue', undefined, accept)
       const echo = await b.begun
       await vi.waitFor(() => { expect(b.prompt).toHaveBeenCalledOnce() })
-      echo.onAccept?.()
-      // The composer settles inside the Session's acceptance, before the echo renders.
-      expect(accept).toHaveBeenCalledOnce()
-      await expect(sending).resolves.toEqual({ kind: 'success' })
-      // The Host already holds the message, so a receipt lost afterwards changes nothing.
-      receipt.reject(new Error('connection closed after the Host accepted the prompt'))
-      await new Promise(resolve => setTimeout(resolve, 0))
+      let settled = false
+      void sending.then(() => { settled = true }, () => { settled = true })
+      echo.onRetire?.({ reason: 'observed', attachments: [] })
+      await Promise.resolve()
+      expect(accept).not.toHaveBeenCalled()
+      expect(settled).toBe(false)
+      receipt.resolve({ ok: false, error: new RemoteError('gateway/internal', 'receipt lost', {}) } as never)
+      await expect(sending).resolves.toEqual({ kind: 'error' })
+      expect(accept).not.toHaveBeenCalled()
     } finally {
       b.restore()
     }
