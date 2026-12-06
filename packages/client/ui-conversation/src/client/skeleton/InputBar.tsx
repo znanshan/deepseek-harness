@@ -48,7 +48,7 @@ export type InputBarProps = ComposerBarProps<keyof typeof inputBarChildren>
 export const InputBar = memo(function InputBar({
   useSession, useInput, inputActions, keyboard, addFiles, removeAttachment, resolveDraftAttachments,
   retryFileUpload, registerFileIntake,
-  toggleCommandMenu, stop, retry, t,
+  toggleCommandMenu, stop, retry, reconcileOriginal, t,
   renderSlot, renderSlotChain, useBusyEnter, useFileUploads, useNotices, useLexicon, useMenuLauncher, useStopShortcut,
   useAccess, useMobile, useDocumentPortal,
   useProjection, sessionId, variant, occurrence, disabled: inert = false, blocked,
@@ -73,6 +73,9 @@ export const InputBar = memo(function InputBar({
   const [activity, setActivity] = useState(false)
   useEffect(() => { setActivity(false) }, [sessionId])
   const promptError = useSession(s => s.promptError) ?? null
+  const pendingReconciliation = useSession(s => s.pendingPromptReconciliation) === true
+  const [reconciling, setReconciling] = useState(false)
+  const reconcileBusy = useRef(false)
   const running = useSession(s => s.running) ?? false
   const retryableFailure = useProjection('conversationContinuation') ?? undefined
   const pendingHumanInput = useProjection('inbox', inbox =>
@@ -175,7 +178,7 @@ export const InputBar = memo(function InputBar({
   const editable = live && !locked && !machineBusy
   const steeringAvailable = subagent === null || subagent.address.mode === 'continuable'
   const canSteerQueue = !locked && !machineBusy && !commandMenuOpen && empty && running && steeringAvailable
-    && input.queue.length > 0
+    && input.queue.length > 0 && !pendingReconciliation
 
   useEffect(() => {
     if (input === undefined || inputActions === undefined) return
@@ -291,11 +294,11 @@ export const InputBar = memo(function InputBar({
   // The keymap handlers read live bar state through this ref so the editor
   // registration survives re-renders without re-arming per keystroke.
   const gate = useRef({
-    locked, machineBusy, canSteerQueue, running, steeringAvailable, busyEnter,
+    locked: locked || pendingReconciliation, machineBusy, canSteerQueue, running, steeringAvailable, busyEnter,
     intakeFiles, uploadsPending, uploadsHeldText, showToast, canAcceptDrop,
   })
   gate.current = {
-    locked, machineBusy, canSteerQueue, running, steeringAvailable, busyEnter,
+    locked: locked || pendingReconciliation, machineBusy, canSteerQueue, running, steeringAvailable, busyEnter,
     intakeFiles, uploadsPending, uploadsHeldText, showToast, canAcceptDrop,
   }
 
@@ -379,10 +382,10 @@ export const InputBar = memo(function InputBar({
   const primaryStops = running && steeringAvailable && !sending && (empty || blocked !== undefined)
   const primaryRetries = !running && subagent === null && empty && retryableFailure !== undefined
     && !pendingHumanInput && historyOpen && !submissionPending && !disabled && input.queue.length === 0
-    && input.phase === 'plain' && retry !== undefined
+    && input.phase === 'plain' && retry !== undefined && !pendingReconciliation
   // Disabled native buttons may omit mouseleave; their tooltip must close from state.
   const primaryDisabled = primaryStops ? stopAction === undefined
-    : (!primaryRetries && empty) || disabled || machineBusy || uploadsPending
+    : (!primaryRetries && empty) || disabled || machineBusy || uploadsPending || pendingReconciliation
   const interruptible = running && steeringAvailable && sending
   const primarySubmitMode = resolveSubmitMode(busyEnter, running, 'enter', steeringAvailable)
   const plainMessageDraft = !empty && input?.phase === 'plain' && !draft.trimStart().startsWith('/')
@@ -406,7 +409,7 @@ export const InputBar = memo(function InputBar({
     }
     if (keyboard === undefined) return // absent machine: the button is disabled
     /* v8 ignore next -- defensive: the primary button is disabled for empty, disabled, and pending-upload states. */
-    if (!empty && !disabled && !machineBusy && !uploadsPending) keyboard.submit(primarySubmitMode, 'click')
+    if (!empty && !disabled && !machineBusy && !uploadsPending && !pendingReconciliation) keyboard.submit(primarySubmitMode, 'click')
   }
 
   // Claim ghost hint: rendered by CSS as generated content after the last
@@ -447,6 +450,21 @@ export const InputBar = memo(function InputBar({
           anchor={cardRef.current}
           onDone={dismissToast}
         />
+      )}
+      {pendingReconciliation && !promptDenied && !removed && !inert && subagent === null && reconcileOriginal !== undefined && (
+        <div className={css.notice} role="status">
+          {t('input.reconcilePending')}{' '}
+          <button type="button" disabled={reconciling || input?.phase !== 'plain' || attachments.length > 0}
+            onClick={() => {
+              if (reconcileBusy.current) return
+              reconcileBusy.current = true
+              setReconciling(true)
+              void reconcileOriginal().catch(() => showToast(t('draft.conflict'))).finally(() => {
+                reconcileBusy.current = false
+                setReconciling(false)
+              })
+            }}>{t('input.reconcileOriginal')}</button>
+        </div>
       )}
       {notice?.level === 'info' && (
         <div className={css.notice} role="status">

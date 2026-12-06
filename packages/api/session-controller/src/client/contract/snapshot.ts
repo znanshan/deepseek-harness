@@ -85,6 +85,8 @@ export interface SessionSnapshot {
   /** History request status; pendingConsumption retains an unpublished ordinary page. */
   readonly historyLoadStatus: 'idle' | 'loading' | 'pendingConsumption' | 'error'
   readonly promptError: PromptError | null
+  /** An original browser prompt may still need explicit durable reconciliation. */
+  readonly pendingPromptReconciliation?: boolean
   readonly blank: boolean
   readonly lastAgentError: string | null
   /** A prompt call has begun on this Client Session object. */

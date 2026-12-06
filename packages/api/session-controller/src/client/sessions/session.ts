@@ -369,7 +369,10 @@ export class Session implements SessionFace {
         }
         intent = await createPromptIntent(wireRequest, settlement?.draftGeneration)
         const previous = await claimPromptIntent(this.sessionId, intent)
-        if (previous !== undefined) return block('Previous prompt is unresolved; reconcile the original before sending again')
+        if (previous !== undefined) {
+          this.unresolvedPrompt ??= previous
+          return block('Previous prompt is unresolved; reconcile the original before sending again')
+        }
       } catch { return block('Cannot confirm pending prompt storage; no prompt was sent') }
       if (this.disposed || this.removed || this.address !== undefined || signal?.aborted) {
         try { await releasePromptIntent(this.sessionId, intent) }
@@ -569,6 +572,7 @@ export class Session implements SessionFace {
       if (window.indexedDB === undefined) return
       const intent = await readPromptIntent(this.sessionId)
       if (intent !== undefined && current()) {
+        this.unresolvedPrompt = intent.requestId
         this.blockPrompt(`Previous prompt ${intent.requestId} is unresolved; reconcile it before sending another prompt`)
       }
     } catch {
@@ -1212,6 +1216,9 @@ export class Session implements SessionFace {
       loadingOlder: this.loadingOlder,
       historyLoadStatus: this.historyLoadStatus,
       promptError: this.promptError,
+      ...(this.address === undefined && typeof window !== 'undefined'
+        && (this.unresolvedPrompt !== undefined || this.promptError?.error.code === 'session/request-unknown')
+        ? { pendingPromptReconciliation: true } : {}),
       blank: this.blankBit,
       lastAgentError: this.lastAgentError,
       promptAttempted: this.promptAttempted,

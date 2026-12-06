@@ -305,6 +305,18 @@ export class InputHub implements SessionInputResolver {
     return this.shell(id)
   }
 
+  async reconcileOriginal(id: SessionId): Promise<void> {
+    const binding = this.sessions().binding(id)
+    if (binding === undefined) return
+    const session = binding.session
+    const reconcile = session.reconcilePrompt?.bind(session)
+    if (reconcile === undefined) return
+    const retained = (): boolean => this.sessions().binding(id) === binding
+      && !session.getSnapshot().removed && session.getSnapshot().subagent === null
+    if (!retained()) return
+    await this.shellFor(binding).reconcileOriginal(reconcile, retained)
+  }
+
   /**
    * Submit empty input to retry a failed generation through the ordinary composer. Stale
    * failures, active work, and drafts keep their current input unchanged.

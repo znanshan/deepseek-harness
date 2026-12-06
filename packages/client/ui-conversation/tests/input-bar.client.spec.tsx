@@ -91,6 +91,8 @@ interface BenchOptions {
   workspacePickerOpen?: boolean
   onRequestWorkspace?: () => void
   promptError?: SessionSnapshot['promptError']
+  pendingPromptReconciliation?: boolean
+  reconcileOriginal?: () => Promise<void>
   /** Authoritative queue rows served to the machine overlay (empty = none). */
   queue?: InboxState['next-turn']
   nextStep?: InboxState['next-step']
@@ -144,6 +146,9 @@ function bench(over?: BenchOptions) {
     subagent: over?.subagent ?? null,
     removed: over?.disabled ?? false,
     promptError: over?.promptError ?? null,
+    ...(over?.pendingPromptReconciliation === undefined ? {} : {
+      pendingPromptReconciliation: over.pendingPromptReconciliation,
+    }),
   }))
   type ShellDeps = ConstructorParameters<typeof SessionInputShell>[0]
   const shell = new SessionInputShell({
@@ -230,6 +235,7 @@ function bench(over?: BenchOptions) {
     toggleCommandMenu: over?.toggleCommandMenu ?? vi.fn(),
     useBusyEnter: bindSnapshotSelector(busyEnter),
     retry,
+    ...(over?.reconcileOriginal === undefined ? {} : { reconcileOriginal: over.reconcileOriginal }),
     useStopShortcut: bindSnapshotSelector(stopShortcut),
     useNotices: bindSnapshotSelector(shell.notices),
     useLexicon: bindSnapshotSelector(shell.lexicon),
@@ -2144,6 +2150,20 @@ describe('strips and variants', () => {
       t: makeTranslate(dictionary, commonZh),
     })
     expect(send.view.getByRole('alert').textContent).toBe(dictionary['error.sessionInUse'])
+  })
+
+  it('offers a distinct original reconciliation action without dispatching the draft', async () => {
+    const pending = Promise.withResolvers<undefined>()
+    const reconcileOriginal = vi.fn(() => pending.promise)
+    const b = bench({ draft: 'retained input', pendingPromptReconciliation: true, reconcileOriginal })
+    const action = b.view.getByRole('button', { name: zh['input.reconcileOriginal'] })
+    await act(async () => { fireEvent.click(action) })
+    expect(reconcileOriginal).toHaveBeenCalledOnce()
+    expect((action as HTMLButtonElement).disabled).toBe(true)
+    expect(b.sink).not.toHaveBeenCalled()
+    await act(async () => { pending.resolve(undefined); await pending.promise })
+    expect(b.sink).not.toHaveBeenCalled()
+    expect(b.shell.draftSnapshot.text).toBe('retained input')
   })
 
   it('announces promptError as a fading toast (ordinary failure — no transaction UI, no Retry)', () => {

@@ -212,6 +212,7 @@ export class SessionInputShell implements SessionInput {
   private draftSnapshotCache: { revision: number; value: DraftSnapshot } | undefined
   private attachmentIds: readonly DraftAttachmentId[] = []
   private disposed = false
+  private originalReconciliation: AbortController | undefined
   /** Conversation store writer for the current semantic document. */
   private persistDraft: ((draft: DraftSnapshot) => void) | undefined
   /** A restored draft's command token waiting for the trigger pipeline, with the revision its restore produced. */
@@ -471,7 +472,7 @@ export class SessionInputShell implements SessionInput {
    * @param allowEmpty - explicitly admit empty continuation input through the default sink.
    */
   submit(mode: InputSubmitMode = 'queue', source?: 'click' | 'enter', allowEmpty = false): void {
-    if (this.disposed) return
+    if (this.disposed || this.originalReconciliation !== undefined) return
     const timestamp = Date.now()
     let state: MessageSubmissionState | undefined
     if (this.snapshot.phase === 'plain' && (this.snapshot.draft.trim() !== '' || this.attachmentIds.length > 0)) {
@@ -711,6 +712,7 @@ export class SessionInputShell implements SessionInput {
     if (this.disposed) return []
     const retained = [...this.attachmentIds]
     this.disposed = true
+    this.originalReconciliation?.abort()
     this.cancelCommandRestore()
     this.dispatchRun(({ type: 'release' }))
     this.unsubscribeInbox?.()
@@ -721,6 +723,40 @@ export class SessionInputShell implements SessionInput {
   /** Read the live input state (guard derivation reads here). */
   get snapshot(): InputState {
     return this.state.getSnapshot()
+  }
+
+  /** Settle only a confirmed saved original, never submit the editor again. */
+  async reconcileOriginal(
+    run: (settle: (generation: string | undefined) => Promise<boolean>, signal: AbortSignal) => Promise<{ ok: boolean }>,
+    retained: () => boolean,
+  ): Promise<void> {
+    const owner = this.deps.draftOwner
+    if (owner === undefined || this.disposed || this.originalReconciliation !== undefined
+      || this.snapshot.phase !== 'plain' || this.attachmentIds.length !== 0 || !retained()) {
+      this.notify('error', this.draftConflictNotice())
+      return
+    }
+    const controller = new AbortController()
+    this.originalReconciliation = controller
+    const revision = this.rev
+    const current = (): boolean => !this.disposed && !controller.signal.aborted && retained()
+      && this.rev === revision && this.snapshot.phase === 'plain' && this.attachmentIds.length === 0
+    try {
+      const result = await run(async (generation) => {
+        const settlement = await owner.settleOriginal(generation, current)
+        if (settlement === 'unconfirmed' || !current()) return false
+        if (settlement === 'cleared') {
+          this.setDraft('')
+          this.draftEditor.clearHistory()
+        }
+        return true
+      }, controller.signal)
+      if (!result.ok && !this.disposed) this.notify('error', this.draftConflictNotice())
+    } catch {
+      if (!this.disposed) this.notify('error', this.draftConflictNotice())
+    } finally {
+      if (this.originalReconciliation === controller) this.originalReconciliation = undefined
+    }
   }
 
   /**
