@@ -1,7 +1,10 @@
 import { EventEmitter } from 'node:events'
 import { Readable } from 'node:stream'
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { Agent as HttpAgent, request as httpRequest } from 'node:http'
+import { gunzipSync } from 'node:zlib'
 import { Context } from '@deepseek-ai/cordis'
+import HttpServer from '@deepseek-ai/dsh-host-webserver'
 import { describe, expect, it } from 'vitest'
 import { bridge } from '../src/http-bridge.ts'
 import { Peer } from '../src/peer.ts'
@@ -9,6 +12,67 @@ import { Peer } from '../src/peer.ts'
 const PEER = new Peer(new Context(), { principal: { kind: 'owner' } })
 
 describe('HTTP bridge abort', () => {
+  it.each([
+    { unfinished: false, compression: 'none' },
+    { unfinished: true, compression: 'none' },
+    { unfinished: false, compression: 'gzip' },
+    { unfinished: true, compression: 'gzip' },
+  ] as const)('delivers the complete early streaming refusal on a real socket ($compression, unfinished=$unfinished)', async ({ unfinished, compression }) => {
+    const ctx = new Context()
+    const clientAgent = new HttpAgent({ keepAlive: true })
+    try {
+      ctx.plugin(HttpServer, HttpServer.Config({ host: '127.0.0.1', port: 0, compression }))
+      await expect.poll(() => ctx.get('webServer')?.port).toBeGreaterThan(0)
+      const server = ctx.get('webServer')!
+      // This synthetic refusal route owns no protected data or real upload.
+      server.register({ kind: 'exact', path: '/api/fixture', auth: 'anonymous', handler: (req, res) => bridge(req, res, {
+        requestBodyMode: () => 'streaming',
+        fetch: async (input) => {
+          expect(input.bodyUsed).toBe(false)
+          return new Response('attachment upload refused', { status: 403 })
+        },
+      }, PEER) })
+      const closed = Promise.withResolvers<undefined>()
+      interface Refusal {
+        status: number | undefined
+        body: string
+        complete: boolean
+        encoding: string | undefined
+        connection: string | undefined
+      }
+      const result = await new Promise<Refusal>((resolve, reject) => {
+        const client = httpRequest({
+          host: '127.0.0.1', port: server.port, method: 'POST', path: '/api/fixture',
+          headers: { 'content-length': unfinished ? 65536 : 3, 'accept-encoding': 'gzip' },
+          agent: clientAgent,
+        }, (response) => {
+          const chunks: Buffer[] = []
+          response.on('data', chunk => chunks.push(chunk))
+          response.on('error', reject)
+          response.on('end', () => {
+            try {
+              const encoded = Buffer.concat(chunks)
+              const body = response.headers['content-encoding'] === 'gzip' ? gunzipSync(encoded) : encoded
+              resolve({ status: response.statusCode, body: body.toString(), complete: response.complete,
+                encoding: response.headers['content-encoding'], connection: response.headers.connection })
+            } catch (error) { reject(error) }
+          })
+        })
+        client.on('error', reject)
+        client.once('socket', (socket) => { socket.once('close', () => closed.resolve(undefined)) })
+        client.setTimeout(3000, () => client.destroy(new Error('refusal did not settle')))
+        if (unfinished) client.write('abc')
+        else client.end('abc')
+      })
+      expect(result).toEqual({ status: 403, body: 'attachment upload refused', complete: true,
+        encoding: compression === 'gzip' ? 'gzip' : undefined, connection: 'close' })
+      await closed.promise
+    } finally {
+      clientAgent.destroy()
+      await ctx.fiber.dispose()
+    }
+  })
+
   it('destroys a declared-oversize request instead of draining it', async () => {
     const destroyed: true[] = []
     const request = Readable.from([]) as IncomingMessage
@@ -189,7 +253,7 @@ describe('HTTP bridge abort', () => {
     expect(Buffer.concat(responseBytes).toString()).toBe('stored')
   })
 
-  it('closes an unread streaming request after returning an early validation response', async () => {
+  it('marks an unread streaming request non-reusable without destroying the response socket', async () => {
     const destroyed: true[] = []
     const request = new Readable({ read() {} }) as IncomingMessage
     Object.assign(request, {
@@ -213,7 +277,7 @@ describe('HTTP bridge abort', () => {
     }, PEER, 1)
     expect(status).toBe(415)
     expect(headers).toMatchObject({ connection: 'close' })
-    expect(destroyed).toEqual([true])
+    expect(destroyed).toEqual([])
   })
 
   it('forwards GET and HEAD on a streaming route without attaching a request body', async () => {
