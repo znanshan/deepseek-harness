@@ -176,7 +176,8 @@ export class FileUploadRuntime extends Service implements FileUploadService {
    * @param request - target, body, cancellation, and progress observer.
    * @returns the response status and text body.
    */
-  post(request: FileUploadRequest): Promise<FileUploadResponse> {
+  async post(request: FileUploadRequest): Promise<FileUploadResponse> {
+    request.signal?.throwIfAborted()
     return this.transport.post(request)
   }
 
@@ -196,6 +197,7 @@ export class FileUploadRuntime extends Service implements FileUploadService {
     signal?: AbortSignal,
     onProgress?: (progress: { readonly loaded: number; readonly total?: number }) => void,
   ): Promise<RemoteResult<FileUploadValue>> {
+    signal?.throwIfAborted()
     if (!(data instanceof Uint8Array)) {
       const query = new URLSearchParams({ sessionId })
       if (name !== undefined) query.set('name', name)
@@ -280,8 +282,14 @@ function workerTransport(): FileUploadTransport {
       const workerUrl = URL.createObjectURL(new Blob([
         `(${fileUploadWorker.toString()})()`,
       ], { type: 'text/javascript' }))
-      const worker = new Worker(workerUrl, { name: 'dsh-file-upload' })
-      URL.revokeObjectURL(workerUrl)
+      let worker: Worker
+      try {
+        worker = new Worker(workerUrl, { name: 'dsh-file-upload' })
+      } catch (error) {
+        return Promise.reject(error)
+      } finally {
+        URL.revokeObjectURL(workerUrl)
+      }
       return new Promise((resolve, reject) => {
         let settled = false
         const abort = (): void => {
@@ -318,14 +326,18 @@ function workerTransport(): FileUploadTransport {
           return
         }
         request.signal?.addEventListener('abort', abort, { once: true })
-        const message: UploadWorkerStart = {
-          // The Worker's own base is `blob:`, so its request URL must be absolute.
-          url: new URL(request.path, document.baseURI).href,
-          body: request.body,
-          headers: request.headers ?? {},
+        try {
+          const message: UploadWorkerStart = {
+            // The Worker's own base is `blob:`, so its request URL must be absolute.
+            url: new URL(request.path, document.baseURI).href,
+            body: request.body,
+            headers: request.headers ?? {},
+          }
+          if (request.body instanceof ReadableStream) worker.postMessage(message, [request.body])
+          else worker.postMessage(message)
+        } catch (error) {
+          finish(() => { reject(error) })
         }
-        if (request.body instanceof ReadableStream) worker.postMessage(message, [request.body])
-        else worker.postMessage(message)
       })
     },
   }
