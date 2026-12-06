@@ -85,9 +85,10 @@ interface Workspace {
    * unknown ids, missing or invalid cwd values, and mismatches reject without
    * writing.
    * @param sessionId - The session to record.
+   * @param admit - Optional trusted synchronous check at entry and the serialized domain write slot.
    * @returns resolution after durability.
    */
-  attachSession(sessionId: SessionId): Promise<void>
+  attachSession(sessionId: SessionId, admit?: () => void): Promise<void>
 
   /**
    * Move an accounted session within the manual order, DOM-insertBefore-like:
