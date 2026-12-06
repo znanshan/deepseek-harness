@@ -11,6 +11,8 @@ English | [中文](README.zh.md)
 
 Use `dsh-fs` for consistent file access across local, confined, and SSH execution environments. Consumers can resolve stable identities, read text or bounded bytes, list directories, watch targets, write files, apply literal edits or patch hunks, delete files, and move text files with optional patching. Optional version guards reject stale mutations. Moves report destination publication separately from source removal. Mount a provider for the chosen environment; `dsh-tool-fs` supplies model-facing tools separately.
 
+For trusted deployments, `readAdmittedFile` accepts a deployment-authorized resolved root and a synchronous decision on the actual opened root and file identities. It provides bounded whole/range reads or metadata only; unsupported providers refuse, never fall back to path reads. The caller owns authorization of the root identity, and returned versions are not mutation guards.
+
 ## Table of Contents
 
 - [Use this package](#use-this-package)

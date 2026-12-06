@@ -11,6 +11,8 @@ kind: "package-reference"
 
 使用本包可从 Web Client 预览 Session 文件系统允许读取的文件。`workspaceFiles` 按页读取 UTF-8 文本、按有界窗口或完整文件读取字节、从基文件目录解析关联文件、报告元数据、跟随文件与目录变化，并按名称或相对路径搜索工作区。读取和监听可以指向工作区外路径；目录列举和目录监听从工作区根出发，搜索限定在根内。`workspaceFiles` 不修改文件。`desktopFiles` 用原生桌面应用打开或定位经过校验的 Host 路径，并列出该文件已注册的关联应用。
 
+受限非 Owner 调用区别于普通 Desktop：仅已附着普通 Session 经独立工作区 scope 与实际打开根/文件对象准入后可用 stat、有界 `readBytes` 或文本预览。文本预览先在 `maxFileBytes` 范围内读取完整文件，再裁剪有界页。该受限路径不接纳 cold、baseFile、list、search、changes，也不回退普通路径读取。
+
 ## 目录
 
 - [使用本包](#use-this-package)

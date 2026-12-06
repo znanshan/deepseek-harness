@@ -8,7 +8,8 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { constants as bufferConstants } from 'node:buffer'
-import { mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, unlink, utimes, writeFile } from 'node:fs/promises'
+import { renameSync } from 'node:fs'
+import { link, mkdir, mkdtemp, readFile, realpath, rename, rm, stat, symlink, unlink, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, parse, relative } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -50,6 +51,79 @@ async function remountWithDiffLimit(diffBasisMaxBytes: number): Promise<void> {
   fiber = await ctx.plugin(LocalFileSystem, { cwd: dir, diffBasisMaxBytes })
   fs = ctx.fs as LocalFileSystem
 }
+
+describe('admitted file reads', () => {
+  it.skipIf(process.platform !== 'win32')('reads only an admitted regular object with bounded whole and window reads', async () => {
+    await mkdir(join(dir, 'workspace'))
+    const path = join(dir, 'workspace', 'a.bin')
+    await writeFile(path, 'abcdefg')
+    const root = await fs.resolve('workspace')
+    const target = await fs.resolve(path)
+    const admit = vi.fn(() => true)
+    const full = await fs.readAdmittedFile(root, target, { kind: 'whole', maxBytes: 7 }, admit)
+    expect(Buffer.from(full.data).toString()).toBe('abcdefg')
+    expect(full.info.size).toBe(7)
+    expect(admit.mock.calls.length).toBeGreaterThan(0)
+    expect(await fs.readAdmittedFile(root, target, { kind: 'range', offset: 2, length: 3 }, admit))
+      .toMatchObject({ data: Buffer.from('cde'), info: { size: 7 } })
+    await expect(fs.readAdmittedFile(root, target, { kind: 'whole', maxBytes: 6 }, admit)).rejects.toMatchObject({ code: 'FS_TOO_LARGE' })
+    await expect(fs.readAdmittedFile(root, target, { kind: 'whole', maxBytes: 7 }, () => false)).rejects.toMatchObject({ code: 'FS_PERMISSION_DENIED' })
+    const abort = new AbortController()
+    await expect(fs.readAdmittedFile(root, target, { kind: 'whole', maxBytes: 7 }, () => {
+      abort.abort(); return true
+    }, abort.signal)).rejects.toMatchObject({ code: 'FS_ABORTED' })
+    // A refusal must release all handles, including directory handles.
+    await rename(path, join(dir, 'workspace', 'renamed.bin'))
+  })
+
+  it.skipIf(process.platform !== 'win32')('rechecks deployment root identity, held ancestors and revocation during a multi-chunk read', async () => {
+    const workspace = join(dir, 'workspace'), path = join(workspace, 'a.bin')
+    await mkdir(workspace); await writeFile(path, Buffer.alloc(140000, 7))
+    const root = await fs.resolve(workspace), target = await fs.resolve(path)
+    const stat = await fs.readAdmittedFile(root, target, { kind: 'stat' }, () => true)
+    expect(stat.data).toHaveLength(0)
+    expect(stat.info.size).toBe(140000)
+    let identity: string | undefined
+    await fs.readAdmittedFile(root, target, { kind: 'stat' }, (opened) => {
+      identity = opened.rootIdentity
+      expect(() => renameSync(workspace, join(dir, 'must-not-move'))).toThrow()
+      return true
+    })
+    expect(identity).toBeDefined()
+    let checks = 0
+    await expect(fs.readAdmittedFile(root, target, { kind: 'whole', maxBytes: 140000 }, (opened) => {
+      expect(opened.rootIdentity).toBe(identity)
+      checks++
+      return checks < 3
+    })).rejects.toMatchObject({ code: 'FS_PERMISSION_DENIED' })
+    expect(checks).toBe(3)
+    // The old authorized directory identity is not the replacement directory.
+    await rename(workspace, join(dir, 'previous'))
+    await mkdir(workspace); await writeFile(path, 'replaced')
+    await expect(fs.readAdmittedFile(root, target, { kind: 'whole', maxBytes: 8 }, opened =>
+      opened.rootIdentity === identity)).rejects.toMatchObject({ code: 'FS_PERMISSION_DENIED' })
+    await rename(workspace, join(dir, 'replacement'))
+  })
+
+  it.skipIf(process.platform !== 'win32')('refuses hardlinks, outside targets and a replaced ancestor before any admission', async () => {
+    const workspace = join(dir, 'workspace'), child = join(workspace, 'child'), outside = join(dir, 'outside')
+    await mkdir(child, { recursive: true }); await mkdir(outside)
+    await writeFile(join(child, 'a.bin'), 'allowed')
+    await writeFile(join(outside, 'a.bin'), 'outside')
+    await link(join(outside, 'a.bin'), join(workspace, 'alias.bin'))
+    const root = await fs.resolve(workspace), target = await fs.resolve(join(child, 'a.bin'))
+    const admit = vi.fn(() => true), options = { kind: 'whole', maxBytes: 7 } as const
+    await expect(fs.readAdmittedFile(root, await fs.resolve(join(outside, 'a.bin')), options, admit)).rejects.toMatchObject({ code: 'FS_PERMISSION_DENIED' })
+    await expect(fs.readAdmittedFile(root, await fs.resolve(join(workspace, 'alias.bin')), options, admit)).rejects.toMatchObject({ code: 'FS_PERMISSION_DENIED' })
+    await rename(child, join(workspace, 'previous'))
+    await symlink(outside, child, 'junction')
+    try {
+      await expect(fs.readAdmittedFile(root, target, options, admit)).rejects.toMatchObject({ code: 'FS_PERMISSION_DENIED' })
+      expect(admit).not.toHaveBeenCalled()
+      expect(Buffer.from(await fs.readBytes(target, undefined, 7)).toString()).toBe('outside')
+    } finally { await unlink(child) }
+  })
+})
 
 describe('registration', () => {
   it('registers LocalFileSystem as ctx.fs with a default cwd', async () => {

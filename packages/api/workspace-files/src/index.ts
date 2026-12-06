@@ -25,7 +25,8 @@ import { posix, win32 } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import type {} from '@deepseek-ai/dsh-fs'
-import type { FsDirEntry, FsInfo, FsPathInfo, FsTarget } from '@deepseek-ai/dsh-fs'
+import type { FsAdmittedRead, FsDirEntry, FsInfo, FsOpenedFile, FsPathInfo, FsTarget } from '@deepseek-ai/dsh-fs'
+import type {} from '@deepseek-ai/dsh-api-remote-access'
 import type {} from '@deepseek-ai/dsh-sandbox-policy'
 import type {} from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-session-persistence'
@@ -283,7 +284,20 @@ export class WorkspaceFiles extends TypertRemoteService {
     range: WorkspaceFileRange,
     signal: AbortSignal,
   ): Promise<WorkspaceFileText> {
+    const admit = this.bindRead(workspaceFileScope, { path, range }, signal)
     const { offset, limit } = this.resolvePage(range)
+    if (admit !== undefined) {
+      const { target, info, data, recheck } = await this.readQualified(workspaceFileScope, path,
+        { kind: 'whole', maxBytes: this.config.maxFileBytes }, admit, signal)
+      let text: string
+      try { text = new TextDecoder('utf-8', { fatal: true }).decode(data) }
+      catch (cause) { throw new RemoteError('workspace-file/not-text', `"${path}" is not UTF-8 text`, { path }, { cause }) }
+      const page = await cutPage((async function* () { yield text.replace(/\r\n/g, '\n') })(),
+        offset, limit, this.config.maxBytes, path)
+      recheck()
+      if (page.text.includes(NUL)) throw new RemoteError('workspace-file/not-text', `"${path}" contains NUL bytes`, { path })
+      return { ...this.statOf(target, info), offset, ...page }
+    }
     const { target, info } = await this.locateFile(workspaceFileScope, path, signal)
     const page = await this.cutPage(target, offset, limit, signal, path)
     if (page.text.includes(NUL)) {
@@ -307,7 +321,18 @@ export class WorkspaceFiles extends TypertRemoteService {
     options: WorkspaceByteReadOptions,
     signal: AbortSignal,
   ): Promise<WorkspaceFileBytes> {
+    const admit = this.bindRead(workspaceFileScope, { path, options }, signal)
+    if (admit !== undefined && options.baseFile !== undefined) this.denyRead()
     const window = options.range === undefined ? undefined : this.resolveWindow(options.range, path)
+    if (admit !== undefined) {
+      const { target, info, data, recheck } = await this.readQualified(workspaceFileScope, path,
+        window === undefined ? { kind: 'whole', maxBytes: this.config.maxFileBytes } : { kind: 'range', ...window },
+        admit, signal)
+      const offset = window?.offset ?? 0
+      recheck()
+      return { ...this.statOf(target, info), offset, data,
+        eof: window === undefined || (info.size === undefined ? data.length < window.length : offset + data.length >= info.size) }
+    }
     const resolved = options.baseFile === undefined ? path : await this.relativePath(workspaceFileScope, options.baseFile, path, signal)
     const { target, info } = await this.locateFile(workspaceFileScope, resolved, signal)
     if (window !== undefined) {
@@ -335,6 +360,12 @@ export class WorkspaceFiles extends TypertRemoteService {
    */
   @Remote
   async stat(workspaceFileScope: WorkspaceFileScope, path: string, signal: AbortSignal): Promise<WorkspaceFileStat> {
+    const admit = this.bindRead(workspaceFileScope, { path }, signal)
+    if (admit !== undefined) {
+      const { target, info, recheck } = await this.readQualified(workspaceFileScope, path, { kind: 'stat' }, admit, signal)
+      recheck()
+      return this.statOf(target, info)
+    }
     const { target, info } = await this.locateFile(workspaceFileScope, path, signal)
     return this.statOf(target, info)
   }
@@ -351,6 +382,7 @@ export class WorkspaceFiles extends TypertRemoteService {
    */
   @Remote
   async list(workspaceFileScope: WorkspaceFileScope, path: string, signal: AbortSignal): Promise<WorkspaceDirectoryListing> {
+    if (this.bindRead(workspaceFileScope, { path }, signal) !== undefined) this.denyRead()
     const { root, workspaceRoot, entry } = await this.inspect(workspaceFileScope, path, signal)
     // A final link — a Windows junction or a symlink — is listed through the
     // directory it resolves to, matching the child type `listDir` reports for
@@ -397,6 +429,7 @@ export class WorkspaceFiles extends TypertRemoteService {
     request: WorkspaceFileSearchRequest,
     signal: AbortSignal,
   ): Promise<WorkspaceFileSearchResult> {
+    if (this.bindRead(workspaceFileScope, { request }, signal) !== undefined) this.denyRead()
     const query = request.query.trim()
     if (query.length === 0) throw new RemoteError('gateway/bad-request', 'query must not be blank', {})
     signal.throwIfAborted()
@@ -435,7 +468,62 @@ export class WorkspaceFiles extends TypertRemoteService {
    */
   @Remote({ mode: 'stream' })
   changes(workspaceFileScope: WorkspaceFileScope, path: string, signal: AbortSignal): AsyncIterable<WorkspaceFileWatchFrame> {
+    if (this.bindRead(workspaceFileScope, { path }, signal) !== undefined) this.denyRead()
     return this.feed.follow(workspaceFileScope.workspaceRoot, path, signal)
+  }
+
+  private denyRead(): never {
+    const invocation = this.ctx.invocation
+    throw new RemoteError('remote-access/denied', 'Workspace file is unavailable', {
+      action: `workspaceFiles/${invocation?.request.method ?? 'read'}`, reason: 'no-allow',
+    })
+  }
+
+  private bindRead(
+    scope: WorkspaceFileScope, args: Readonly<Record<string, unknown>>, signal: AbortSignal,
+  ): ((effect: unknown) => boolean) | undefined {
+    return this.ctx.get('remoteAccess')?.bindObservedAdmission({ kind: 'session', id: scope.sessionId },
+      { workspaceFileScopeId: scope.sessionId, ...args }, signal)
+  }
+
+  /** Qualified calls need an actual live Session before any path I/O, and the
+   * same Session plus an independently admitted opened root/file before bytes.
+   * A cold header or sandbox fallback is never an authorized workspace root. */
+  private async readQualified(
+    scope: WorkspaceFileScope, path: string, request: FsAdmittedRead, admit: (effect: unknown) => boolean, signal: AbortSignal,
+  ): Promise<{ target: FsTarget; info: FsInfo; data: Uint8Array; recheck: () => void }> {
+    const session = this.ctx.sessions.get(scope.sessionId)
+    if (session === undefined || session.header.cwd !== scope.workspaceRoot || session.header.origin !== undefined) return this.denyRead()
+    const current = (): boolean => !signal.aborted && this.ctx.sessions.get(scope.sessionId) === session
+      && session.header.cwd === scope.workspaceRoot
+    const scopeAllowed = (): boolean => current() && admit({ kind: 'workspace-file-scope', session }) && current()
+    if (!scopeAllowed()) return this.denyRead()
+    try {
+      const fs = this.ctx.fs
+      const root = await fs.resolve(scope.workspaceRoot, { signal })
+      if (!scopeAllowed()) return this.denyRead()
+      const target = await fs.resolve(path, { cwd: scope.workspaceRoot, signal })
+      if (!scopeAllowed()) return this.denyRead()
+      let observed: FsOpenedFile | undefined
+      const objectAllowed = (opened: FsOpenedFile): boolean =>
+        current() && admit({ kind: 'workspace-file-opened', session, opened }) && current()
+      const result = await fs.readAdmittedFile(root, target, request, (opened) => {
+        observed = opened
+        return objectAllowed(opened)
+      }, signal)
+      const recheck = (): void => {
+        signal.throwIfAborted()
+        if (!scopeAllowed() || observed === undefined || !objectAllowed(observed)) this.denyRead()
+      }
+      recheck()
+      return { target, ...result, recheck }
+    } catch (cause: unknown) {
+      signal.throwIfAborted()
+      if (typeof cause === 'object' && cause !== null && 'code' in cause && cause.code === 'FS_TOO_LARGE') {
+        throw new RemoteError('workspace-file/too-large', 'File exceeds the bounded read cap', { path, limit: this.config.maxFileBytes })
+      }
+      return this.denyRead()
+    }
   }
 
   private async relativePath(scope: WorkspaceFileScope, baseFile: string, path: string, signal: AbortSignal): Promise<string> {

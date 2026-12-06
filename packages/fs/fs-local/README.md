@@ -11,6 +11,8 @@ English | [中文](README.zh.md)
 
 Use `dsh-fs-local` to read, list, watch, write, edit, patch, delete, and move files on the host. Relative paths use a configurable base; absolute paths and parent traversal remain unrestricted. Aliases share one identity. Optional guards reject stale versions, and text publication preserves permissions. Moves can also apply hunks and report a published destination separately from source removal. Use `fs-sandbox` when mutations need confinement.
 
+On Windows, `readAdmittedFile` supports ordinary NTFS files on local fixed drives only. It holds non-reparse ancestors without write/delete sharing, checks the opened file final path, identity and single link, and reads the admitted handle in bounded chunks. Cancellation and the trusted decision are checked between chunks and before return; it does not authorize a root or provide a security guarantee against arbitrary kernel or privileged writers. Ordinary reads are unchanged.
+
 ## Table of Contents
 
 - [Use this package](#use-this-package)

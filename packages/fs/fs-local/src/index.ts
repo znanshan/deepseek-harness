@@ -14,6 +14,8 @@ import { pathToFileURL } from 'node:url'
 import z from '@deepseek-ai/schemastery'
 import { FileSystem, FsError, type FsVersion } from '@deepseek-ai/dsh-fs'
 import type {
+  FsAdmittedRead,
+  FsOpenedFile,
   FsDeleteOutcome,
   FsMoveOutcome,
   FsDirEntry,
@@ -27,6 +29,7 @@ import type {
   FsWriteOutcome,
 } from '@deepseek-ai/dsh-fs'
 import { expandHomePrefix, localFileOperation, readByteWindow, streamWholeText } from './fsio.ts'
+import { readAdmittedFileWin32 } from './win32-admitted-read.ts'
 import { fileOperations, type FileOperationHooks, type SharedFileOperations } from '@deepseek-ai/dsh-util-file-operations'
 
 export type { FileOperationHooks } from '@deepseek-ai/dsh-util-file-operations'
@@ -177,6 +180,14 @@ export class LocalFileSystem extends FileSystem {
 
   override async readByteRange(target: FsTarget, range: { offset: number; length: number }, signal?: AbortSignal): Promise<Uint8Array> {
     return readByteWindow({ displayPath: target.displayPath, targetKey: target.targetKey }, range, signal)
+  }
+
+  override async readAdmittedFile(
+    root: FsTarget, target: FsTarget, request: FsAdmittedRead,
+    admit: (opened: FsOpenedFile) => boolean, signal?: AbortSignal,
+  ): Promise<{ info: FsInfo; data: Uint8Array }> {
+    if (process.platform !== 'win32') return super.readAdmittedFile(root, target, request, admit, signal)
+    return readAdmittedFileWin32(root, target, request, admit, signal)
   }
 
   override listDir(target: FsTarget, signal?: AbortSignal): Promise<FsDirEntry[]> {
