@@ -6,7 +6,7 @@
  */
 
 import type { SessionData } from './data.ts'
-import type { Session, SessionConstructionOptions } from '@deepseek-ai/dsh-session'
+import type { Session, SessionConstructionOptions, SessionHeader, SessionEvent, SessionLogOffset, SessionSeedEventState } from '@deepseek-ai/dsh-session'
 
 declare module '@deepseek-ai/dsh-session' {
   interface SessionStore {
@@ -21,6 +21,8 @@ declare module '@deepseek-ai/dsh-session' {
      * @throws if a session with the data's id already exists or surface replay fails.
      */
     prepare(data: SessionData, options: SessionConstructionOptions): Session
+    /** Prepare a detached observation from an admitted storage cut, without opening or writing storage. */
+    prepareObservation(header: SessionHeader, events: readonly SessionEvent[], inheritedEventCount: SessionLogOffset, eventState: SessionSeedEventState): Session
   }
 }
 

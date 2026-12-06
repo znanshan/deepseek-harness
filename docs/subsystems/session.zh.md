@@ -1231,7 +1231,7 @@ resolveAgent(sessionId: SessionId): Promise<ApiSessionAgentResult>
  * @param signal - caller cancellation before prompt admission begins.
  * @returns acknowledgement that the Agent accepted the prompt.
  */
-@Remote('prompt') async prompt(request: SessionPromptRequest, signal: AbortSignal): Promise<SessionPromptValue>
+@Remote('prompt') async prompt(request: SessionPromptRequest | SessionPromptReconcileRequest, signal: AbortSignal): Promise<SessionPromptValue>
 
 /**
  * Read one image from the attachment store after gateway authorization.

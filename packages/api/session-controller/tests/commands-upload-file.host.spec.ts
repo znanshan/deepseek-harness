@@ -21,6 +21,10 @@ import { createScope } from '@deepseek-ai/dsh-scope'
 import FileUploads from '@deepseek-ai/dsh-client-file-upload'
 import type { FileUploadReceiptId } from '@deepseek-ai/dsh-client-file-upload/types'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
+import * as JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { ApiSessionAgentController } from '../src/agent.ts'
 import { SessionCommandController } from '../src/commands.ts'
 import type { SessionRequestId } from '../src/types.ts'
@@ -62,6 +66,7 @@ async function uploadHarness(
   saveImages: ReturnType<typeof vi.fn>
   resolveModelInfo: ReturnType<typeof vi.fn>
   disposeAgent: () => Promise<void>
+  detachSession: () => void
   uploadRoute: (request: Request) => Promise<Response>
 }> {
   const ctx = new Context()
@@ -71,11 +76,13 @@ async function uploadHarness(
   await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(AgentRegistry)
   await ctx.plugin(CommandRuntime)
-  const session = await createLiveSession(ctx, {
-    id: SESSION,
-    ...(seed === undefined ? {} : { seed, inheritedEventCount: SessionLogOffset(seed.length) }),
-    meta: { cwd: '/workspace', ...(origin === undefined ? {} : { origin }), ...(seed === undefined ? {} : { isSeeded: true }) },
-  })
+  const data = await ctx.sessionData.create(SESSION, { cwd: '/workspace', ...(origin === undefined ? {} : { origin }), ...(seed === undefined ? {} : { isSeeded: true }) },
+    seed === undefined ? {} : { seed, inheritedEventCount: SessionLogOffset(seed.length) })
+  const session = ctx.sessions.prepare(data, { mode: 'create' })
+  await data.flush()
+  const detachSession = ctx.sessions.enter(session)
+  ctx.sessions.announce(session)
+  onTestFinished(async () => { detachSession(); await data.close() })
   const inbox = createInboxStub()
   const accept = (target: InboxTarget, message: UserMessage): void => {
     const pending = target === 'next-turn' ? inbox.nextTurn : inbox.nextStep
@@ -158,6 +165,7 @@ async function uploadHarness(
     saveImages,
     resolveModelInfo,
     disposeAgent,
+    detachSession,
     uploadRoute,
   }
 }
@@ -175,6 +183,112 @@ function promptRequest(content: Parameters<SessionCommandController['prompt']>[0
 }
 
 describe('Session file uploads', () => {
+  it.each(['none', 'zstd'] as const)('reconciles a cold original %s input without activating or replaying it', async (compression) => {
+    const { ctx, controller, agent, followup, disposeAgent, detachSession } = await uploadHarness()
+    const root = await mkdtemp(join(tmpdir(), 'prompt-cold-reconcile-'))
+    await ctx.plugin(JsonlSessionPersistence, { root, compression })
+    const writer = await ctx.sessionPersistence.create(agent.session.header)
+    try {
+      const request = { ...promptRequest([{ type: 'text', text: 'original only' }]), durability: 'required' as const }
+      const result = await controller.prompt(request, USER_SOURCE)
+      await writer.close()
+      await disposeAgent()
+      detachSession()
+      expect(ctx.sessions.get(agent.id)).toBeUndefined()
+      const before = await ctx.sessionPersistence.stat(agent.id)
+      const open = vi.spyOn(ctx.sessionPersistence, 'open')
+      const reconcile = { sessionId: request.sessionId, requestId: request.requestId,
+        mode: 'reconcile' as const, requestProof: result.durable!.requestProof }
+      const qualify = vi.fn(() => true)
+      await expect(controller.reconcilePrompt(reconcile, USER_SOURCE, () => false))
+        .rejects.toMatchObject({ code: 'remote-access/denied' })
+      expect(await ctx.sessionPersistence.stat(agent.id)).toEqual(before)
+      await expect(controller.reconcilePrompt({ ...reconcile, requestProof: 'v1:' + 'a'.repeat(64) }, USER_SOURCE, qualify))
+        .rejects.toMatchObject({ code: 'session/request-unknown' })
+      const unknownId = 'not-original' as SessionRequestId
+      await expect(controller.reconcilePrompt({ ...reconcile, requestId: unknownId }, { ...USER_SOURCE, rpcId: unknownId }, qualify))
+        .rejects.toMatchObject({ code: 'session/request-unknown' })
+      expect(qualify).not.toHaveBeenCalled()
+      expect(await controller.reconcilePrompt(reconcile, USER_SOURCE, qualify)).toEqual(result)
+      expect(qualify).toHaveBeenCalled()
+      expect(ctx.sessions.get(agent.id)).toBeUndefined()
+      expect(ctx.agents.get(agent.id)).toBeUndefined()
+      expect(followup).toHaveBeenCalledOnce()
+      expect(await ctx.sessionPersistence.stat(agent.id)).toEqual(before)
+      expect(open).toHaveBeenCalledWith(agent.id, 'write', expect.objectContaining({ expectedCurrentRevision: before!.revision }))
+      expect(open.mock.calls.every(([, access, options]) => access === 'write' && options?.expectedCurrentRevision === before!.revision)).toBe(true)
+      open.mockRestore()
+    } finally {
+      await writer.close()
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it.each(['none', 'zstd'] as const)('returns a durable first-insertion receipt only after the exact %s writer barrier', async (compression) => {
+    const { ctx, controller, agent, followup } = await uploadHarness()
+    const root = await mkdtemp(join(tmpdir(), 'prompt-durable-'))
+    await ctx.plugin(JsonlSessionPersistence, { root, compression })
+    const writer = await ctx.sessionPersistence.create(agent.session.header)
+    try {
+      const request = { ...promptRequest([{ type: 'text', text: 'durable once' }]), durability: 'required' as const }
+      const result = await controller.prompt(request, USER_SOURCE)
+      const first = agent.inbox.nextTurn[0]!
+      expect(result).toEqual({ accepted: true, durable: {
+        messageId: first.id, seq: 0, requestProof: expect.stringMatching(/^v1:[a-f0-9]{64}$/),
+      } })
+      expect(result.durable?.requestProof).toBe('requestProof' in first.source ? first.source.requestProof : undefined)
+      await using reader = await ctx.sessionPersistence.open(agent.id, 'read')
+      expect((await reader.read(0, 1)).events).toEqual(agent.session.snapshotEvents().slice(0, 1))
+      expect(await controller.prompt(request, USER_SOURCE)).toEqual(result)
+      const reconcile = { sessionId: request.sessionId, requestId: request.requestId,
+        mode: 'reconcile' as const, requestProof: result.durable!.requestProof }
+      const qualify = vi.fn(() => true)
+      expect(await controller.reconcilePrompt(reconcile, USER_SOURCE, qualify)).toEqual(result)
+      expect(qualify).toHaveBeenCalledWith({ kind: 'session-prompt-reconcile', session: agent.session })
+      await expect(controller.reconcilePrompt(reconcile, USER_SOURCE, () => false))
+        .rejects.toMatchObject({ code: 'remote-access/denied' })
+      await expect(controller.reconcilePrompt({ ...reconcile, requestProof: 'v1:' + 'a'.repeat(64) }, USER_SOURCE, qualify))
+        .rejects.toMatchObject({ code: 'session/request-conflict' })
+      const missing = { ...reconcile, requestId: 'missing' as SessionRequestId }
+      await expect(controller.reconcilePrompt(missing, { ...USER_SOURCE, rpcId: missing.requestId }, qualify))
+        .rejects.toMatchObject({ code: 'session/request-unknown' })
+      expect(followup).toHaveBeenCalledOnce()
+    } finally {
+      await writer.close()
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('refuses a required durable receipt without storage before admitting input', async () => {
+    const { controller, followup } = await uploadHarness()
+    const request = { ...promptRequest([{ type: 'text', text: 'durable only' }]), durability: 'required' as const }
+    await expect(controller.prompt(request, USER_SOURCE)).rejects.toMatchObject({ code: 'session/request-unknown' })
+    expect(followup).not.toHaveBeenCalled()
+  })
+
+  it('reports UNKNOWN after live acceptance when the routed persistence barrier fails', async () => {
+    const { ctx, controller, agent, followup } = await uploadHarness()
+    const root = await mkdtemp(join(tmpdir(), 'prompt-durable-failure-'))
+    await ctx.plugin(JsonlSessionPersistence, { root, compression: 'none' })
+    const writer = await ctx.sessionPersistence.create(agent.session.header)
+    const flush = vi.spyOn(ctx.sessions, 'flush').mockRejectedValueOnce(new Error('injected checkpoint failure'))
+    try {
+      const request = { ...promptRequest([{ type: 'text', text: 'maybe accepted' }]), durability: 'required' as const }
+      await expect(controller.prompt(request, USER_SOURCE)).rejects.toMatchObject({ code: 'session/request-unknown' })
+      expect(agent.inbox.nextTurn).toHaveLength(1)
+      expect(followup).toHaveBeenCalledOnce()
+      flush.mockRestore()
+      await expect(controller.prompt(request, USER_SOURCE)).resolves.toMatchObject({
+        accepted: true, durable: { messageId: agent.inbox.nextTurn[0]!.id },
+      })
+      expect(followup).toHaveBeenCalledOnce()
+    } finally {
+      flush.mockRestore()
+      await writer.close()
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
   it('registers an HTTP route bound to the upload service', async () => {
     const { uploadRoute } = await uploadHarness()
     await expect(uploadRoute(new Request('http://host/upload')))

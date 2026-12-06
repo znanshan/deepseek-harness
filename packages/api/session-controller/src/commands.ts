@@ -19,7 +19,7 @@ import {
   type ReasoningEffortId, createUserMessage, freezeMessage,
 } from '@deepseek-ai/dsh-llm'
 import type { MessageId, MessageSource } from '@deepseek-ai/dsh-llm'
-import { SessionLogOffset, SessionSeq } from '@deepseek-ai/dsh-session'
+import { interruptedTurnClosers, SessionLogOffset, SessionSeq } from '@deepseek-ai/dsh-session'
 import type { Session, SessionEvent, SessionHeader, SessionId, UserMessage } from '@deepseek-ai/dsh-session'
 import { SessionQueryError, type SessionObservation } from '@deepseek-ai/dsh-session-query'
 import { SessionTitleInvalidError } from '@deepseek-ai/dsh-session-title'
@@ -47,6 +47,7 @@ import type {
   SessionForkRequest,
   SessionForkValue,
   SessionPromptRequest,
+  SessionPromptReconcileRequest,
   SessionPromptValue,
   SessionRenameRequest,
   SessionRenameValue,
@@ -70,7 +71,38 @@ export function hasPromptContent(content: readonly PromptContentCandidate[]): bo
   return content.some(part => part.type !== 'text' || part.text.trim().length > 0)
 }
 
+const MAX_RECONCILIATION_EVENTS = 100_000
+const MAX_RECONCILIATION_STORED_BYTES = 64 * 1024 * 1024
+
+type PromptInsertionIndex = {
+  messages: Set<MessageId>
+  requests: Map<SessionRequestId, OriginalPromptInsertion | null>
+}
+
+/** Only the first non-inherited occurrence owns a request identity. */
+function recordPromptInsertions(index: PromptInsertionIndex, events: readonly SessionEvent[], inherited: SessionLogOffset): void {
+  for (const event of events) {
+    if (event.type !== 'agent/inbox/spliced' && event.type !== 'user/message') continue
+    const messages = event.type === 'agent/inbox/spliced' ? event.data.inserted : [event.data]
+    for (const message of messages) {
+      if (index.messages.has(message.id)) continue
+      index.messages.add(message.id)
+      if (event.seq < inherited) continue
+      const source = message.source
+      if ((source.kind === 'user' || source.kind === 'retry') && 'rpcId' in source) {
+        index.requests.set(source.rpcId, index.requests.has(source.rpcId) ? null : { source, messageId: message.id, event })
+      }
+    }
+  }
+}
+
 type CommandAdmission = (effect: unknown) => boolean
+
+interface OriginalPromptInsertion {
+  readonly source: MessageSource
+  readonly messageId: MessageId
+  readonly event: SessionEvent
+}
 
 /**
  * Resolve the omitted-`atSeq` default to the latest completed-turn prefix,
@@ -109,10 +141,11 @@ export class SessionCommandController {
   private readonly promptReceipts = new WeakMap<Session, {
     offset: SessionLogOffset
     messages: Set<MessageId>
-    requests: Map<SessionRequestId, MessageSource | null>
+    requests: Map<SessionRequestId, OriginalPromptInsertion | null>
   }>()
 
   private continuation!: ProjectionHandle<ContinuationState>
+  private reconcilingPrompt = false
 
   /** Register complete-history empty-prompt eligibility. @returns when command admission is ready. */
   async initialize(): Promise<void> {
@@ -421,12 +454,18 @@ export class SessionCommandController {
    * @param source - caller metadata recorded on the accepted ordinary or retry user message.
    * @returns acknowledgement that the Agent accepted the prompt.
    */
-  async prompt(request: SessionPromptRequest, source: MessageSource, admitTarget?: CommandAdmission): Promise<SessionPromptValue> {
+  async prompt(
+    request: SessionPromptRequest, source: MessageSource, admitTarget?: CommandAdmission, signal?: AbortSignal,
+  ): Promise<SessionPromptValue> {
     if ((source.kind !== 'user' && source.kind !== 'retry') || !('rpcId' in source)
       || source.rpcId !== request.requestId || (source.kind === 'retry') !== (request.content.length === 0)) {
       throw new RemoteError('gateway/internal', 'invalid prompt source identity', {})
     }
     const acceptedSource = { ...source, requestProof: promptRequestProof(request) }
+    const persistenceIdentity = this.ctx.get('sessionPersistence')?.identity
+    const requireDurability = request.durability === 'required'
+    const unknown = (): RemoteError => new RemoteError('session/request-unknown', 'original prompt durability cannot be established', {})
+    if (requireDurability && persistenceIdentity === undefined) throw unknown()
     // Qualified callers require a live ordinary Agent and fresh text input.
     // Reconciliation, cold activation, continuation and attachments are separate effects.
     if (admitTarget !== undefined && (request.mode !== 'queue' || request.content.length === 0
@@ -435,15 +474,20 @@ export class SessionCommandController {
     if (agent === undefined) return this.commandDenied('session/prompt')
     const checkTarget = (): void => this.checkCommand(agent, 'session/prompt', admitTarget, { kind: 'session-prompt', session: agent.session })
     const beforeWrite = (): boolean => {
+      signal?.throwIfAborted()
       checkTarget()
+      if (requireDurability && this.ctx.get('sessionPersistence')?.identity !== persistenceIdentity) throw unknown()
       const original = this.findPromptRequest(agent.session, request.requestId)
       if (original !== undefined && admitTarget !== undefined) this.commandDenied('session/prompt')
       return this.matchPromptRequest(original, acceptedSource)
     }
-    if (beforeWrite()) return { accepted: true }
+    const confirm = (): Promise<SessionPromptValue> => requireDurability
+      ? this.confirmPrompt(agent, request.requestId, acceptedSource, acceptedSource.requestProof, persistenceIdentity, checkTarget, signal)
+      : Promise.resolve({ accepted: true })
+    if (beforeWrite()) return confirm()
     if (request.content.length === 0) {
       try {
-        return await agent.runMaintenance(() => {
+        await agent.runMaintenance(() => {
           if (beforeWrite()) return Promise.resolve({ accepted: true as const })
           const inbox = agent.inbox
           if (request.mode !== 'queue' || this.continuation.stateOf(agent.session).ending === null
@@ -454,11 +498,12 @@ export class SessionCommandController {
           return Promise.resolve({ accepted: true as const })
         })
       } catch (error: unknown) {
-        if (beforeWrite()) return { accepted: true }
+        if (beforeWrite()) return confirm()
         if (remoteErrorOf(error) !== undefined) throw error
         const reason = String(error)
         throw new RemoteError('session/agent-busy', `generation continuation was not accepted: ${reason}`, { reason })
       }
+      return confirm()
     }
     const admission = resolvePromptFileReceipts(
       request.content,
@@ -508,11 +553,154 @@ export class SessionCommandController {
       }
       return { accepted: true }
     }
-    return hasImage ? this.agents.serializeImageAdmission(agent, admit) : admit()
+    await (hasImage ? this.agents.serializeImageAdmission(agent, admit) : admit())
+    return confirm()
+  }
+
+  /** Reconcile the original input without replay, attachment resolution, or cold activation. */
+  async reconcilePrompt(
+    request: SessionPromptReconcileRequest, source: MessageSource, admit?: CommandAdmission, signal?: AbortSignal,
+  ): Promise<SessionPromptValue> {
+    if (this.reconcilingPrompt) throw new RemoteError('session/request-unknown', 'original prompt reconciliation is busy', {})
+    this.reconcilingPrompt = true
+    try {
+      return await this.reconcileOriginal(request, source, admit, signal)
+    } finally { this.reconcilingPrompt = false }
+  }
+
+  private async reconcileOriginal(
+    request: SessionPromptReconcileRequest, source: MessageSource, admit?: CommandAdmission, signal?: AbortSignal,
+  ): Promise<SessionPromptValue> {
+    const unknown = (): RemoteError => new RemoteError('session/request-unknown', 'original prompt durability cannot be established', {})
+    signal?.throwIfAborted()
+    const agent = this.ctx.agents.get(request.sessionId)
+    if (agent === undefined) {
+      if (this.ctx.sessions.get(request.sessionId) !== undefined) throw unknown()
+      return this.reconcileColdPrompt(request, source, admit, signal)
+    }
+    const check = (): void => this.checkCommand(agent, 'session/prompt', admit, { kind: 'session-prompt-reconcile', session: agent.session })
+    check()
+    if (agent.session.seq > MAX_RECONCILIATION_EVENTS) throw unknown()
+    const original = this.requireOriginalPrompt(this.findPromptRequest(agent.session, request.requestId), request, source, admit)
+    const identity = this.ctx.get('sessionPersistence')?.identity
+    if (identity === undefined) throw unknown()
+    return this.confirmPrompt(agent, request.requestId, original.source, request.requestProof, identity, check, signal)
+  }
+
+  /** Confirm an exact cold original with a guarded current writer, without Agent activation or semantic repair. */
+  private async reconcileColdPrompt(
+    request: SessionPromptReconcileRequest, source: MessageSource, admit?: CommandAdmission, signal?: AbortSignal,
+  ): Promise<SessionPromptValue> {
+    const id = request.sessionId
+    const persistence = this.ctx.get('sessionPersistence')
+    const unknown = (): RemoteError => new RemoteError('session/request-unknown', 'original prompt durability cannot be established', {})
+    if (persistence === undefined) throw unknown()
+    const options = signal === undefined ? {} : { signal }
+    const current = (): boolean => this.ctx.sessions.get(id) === undefined && this.ctx.agents.get(id) === undefined
+      && this.ctx.get('sessionPersistence')?.identity === persistence.identity && !signal?.aborted
+    const inspect = (events: readonly SessionEvent[], inherited: SessionLogOffset): OriginalPromptInsertion => {
+      if (!current() || events.length > MAX_RECONCILIATION_EVENTS) throw unknown()
+      const index: PromptInsertionIndex = { messages: new Set(), requests: new Map() }
+      recordPromptInsertions(index, events, inherited)
+      // A cold read is positive-only. Before actual writer qualification,
+      // missing, ambiguous, conflicting or other-caller keys are all UNKNOWN.
+      try { return this.requireOriginalPrompt(index.requests.get(request.requestId), request, source, admit) }
+      catch { throw unknown() }
+    }
+    try {
+      const snapshot = await persistence.stat(id, options)
+      if (!current() || snapshot?.formatStatus !== 'current' || snapshot.header.origin === 'subagent'
+        || snapshot.sizeBytes === undefined || snapshot.sizeBytes > MAX_RECONCILIATION_STORED_BYTES) throw unknown()
+      await using writer = await persistence.open(id, 'write', { ...options, expectedCurrentRevision: snapshot.revision })
+      if (!current() || !isDeepStrictEqual(writer.header, snapshot.header)) throw unknown()
+      const read = await writer.read(0, MAX_RECONCILIATION_EVENTS + 1, options)
+      const original = inspect(read.events, writer.inheritedEventCount)
+      const session = this.ctx.sessions.prepareObservation(writer.header,
+        [...read.events, ...interruptedTurnClosers(read.events)], writer.inheritedEventCount, read.eventState)
+      const check = (): void => {
+        if (!current()) throw unknown()
+        if (admit !== undefined && !admit({ kind: 'session-prompt-reconcile', session, source: 'prepared' })) {
+          this.commandDenied('session/prompt')
+        }
+        if (!current()) throw unknown()
+      }
+      check()
+      await writer.flush(options)
+      const confirmed = await writer.read(original.event.seq, 1, options)
+      check()
+      if (!isDeepStrictEqual(confirmed.events, [original.event])) throw unknown()
+      await writer.close()
+      check()
+      return { accepted: true, durable: { messageId: original.messageId, seq: original.event.seq, requestProof: request.requestProof } }
+    } catch (error) {
+      const code = remoteErrorOf(error)?.code
+      if (code === 'remote-access/denied' || code === 'session/request-conflict') throw error
+      throw unknown()
+    }
+  }
+
+  private requireOriginalPrompt(
+    original: OriginalPromptInsertion | null | undefined,
+    request: SessionPromptReconcileRequest, source: MessageSource, admit?: CommandAdmission,
+  ): OriginalPromptInsertion {
+    const unknown = (): RemoteError => new RemoteError('session/request-unknown', 'original prompt durability cannot be established', {})
+    if (original == null || !('requestProof' in original.source) || !('rpcId' in source)
+      || (original.source.kind !== 'user' && original.source.kind !== 'retry')
+      || !/^v1:[a-f0-9]{64}$/.test(original.source.requestProof ?? '')) throw unknown()
+    if (!isDeepStrictEqual(original.source, { ...source, kind: original.source.kind, requestProof: original.source.requestProof })) {
+      if (admit !== undefined) return this.commandDenied('session/prompt')
+      throw unknown()
+    }
+    if (request.requestProof !== original.source.requestProof) {
+      throw new RemoteError('session/request-conflict', 'request key already identifies a different prompt', {})
+    }
+    return original
+  }
+
+  private async confirmPrompt(
+    agent: Agent, requestId: SessionRequestId, acceptedSource: MessageSource, proof: string,
+    persistenceIdentity: symbol | undefined, checkTarget: () => void, signal?: AbortSignal,
+  ): Promise<SessionPromptValue> {
+    const unknown = (): RemoteError => new RemoteError('session/request-unknown', 'original prompt durability cannot be established', {})
+    // A failed or interrupted acknowledgement must not imply that the live
+    // input was rejected. The original may already have been claimed.
+    try {
+      const session = agent.session
+      const persistence = this.ctx.get('sessionPersistence')
+      const original = this.findPromptRequest(session, requestId)
+      signal?.throwIfAborted()
+      if (original == null || !this.matchPromptRequest(original, acceptedSource)
+        || persistence === undefined || persistence.identity !== persistenceIdentity
+        || !await this.ctx.sessions.flush(session)) throw unknown()
+      const before = await persistence.stat(session.id)
+      if (before?.formatStatus !== 'current') throw unknown()
+      {
+        await using reader = await persistence.open(session.id, 'read')
+        if (reader.inheritedEventCount !== session.inheritedEventCount
+          || !isDeepStrictEqual({ ...reader.header, delegationDepth: reader.header.delegationDepth ?? 0 },
+            { ...session.header, delegationDepth: session.header.delegationDepth ?? 0 })
+          || !isDeepStrictEqual((await reader.read(original.event.seq, 1)).events, [original.event])) throw unknown()
+      }
+      // Do not acknowledge a matching row substituted into a different
+      // physical generation between the initial barrier and readback.
+      if (!await this.ctx.sessions.flush(session)) throw unknown()
+      const after = await persistence.stat(session.id)
+      signal?.throwIfAborted()
+      checkTarget()
+      if (after?.formatStatus !== 'current' || before.revision !== after.revision
+        || this.ctx.get('sessionPersistence')?.identity !== persistenceIdentity
+        || this.ctx.sessions.get(session.id) !== session || this.ctx.agents.get(agent.id) !== agent
+        || this.findPromptRequest(session, requestId) !== original) throw unknown()
+      return { accepted: true, durable: {
+        messageId: original.messageId, seq: original.event.seq, requestProof: proof,
+      } }
+    } catch {
+      throw unknown()
+    }
   }
 
   /** Recover first input acceptance, including claimed or removed messages, from unseen log entries. */
-  private findPromptRequest(session: Session, requestId: SessionRequestId): MessageSource | null | undefined {
+  private findPromptRequest(session: Session, requestId: SessionRequestId): OriginalPromptInsertion | null | undefined {
     let receipts = this.promptReceipts.get(session)
     if (receipts === undefined) {
       receipts = { offset: SessionLogOffset(0), messages: new Set(), requests: new Map() }
@@ -520,32 +708,19 @@ export class SessionCommandController {
     }
     if (receipts.offset !== session.seq) {
       // oxlint-disable-next-line typescript/no-deprecated -- Existing prompt retry history read, retained for acceptance recovery.
-      for (const event of session.snapshotEvents(receipts.offset)) {
-        if (event.type !== 'agent/inbox/spliced' && event.type !== 'user/message') continue
-        const messages = event.type === 'agent/inbox/spliced' ? event.data.inserted : [event.data]
-        for (const message of messages) {
-          if (receipts.messages.has(message.id)) continue
-          receipts.messages.add(message.id)
-          // A copied input is not a new request in the child, even if later reinserted there.
-          if (event.seq < session.inheritedEventCount) continue
-          const source = message.source
-          if ((source.kind === 'user' || source.kind === 'retry') && 'rpcId' in source) {
-            receipts.requests.set(source.rpcId, receipts.requests.has(source.rpcId) ? null : source)
-          }
-        }
-      }
+      recordPromptInsertions(receipts, session.snapshotEvents(receipts.offset), session.inheritedEventCount)
       receipts.offset = session.seq
     }
     return receipts.requests.get(requestId)
   }
 
-  private matchPromptRequest(original: MessageSource | null | undefined, source: MessageSource): boolean {
+  private matchPromptRequest(original: OriginalPromptInsertion | null | undefined, source: MessageSource): boolean {
     if (original === undefined) return false
-    if (original === null || !('requestProof' in original)
-      || typeof original.requestProof !== 'string' || !/^v1:[a-f0-9]{64}$/.test(original.requestProof)) {
+    if (original === null || !('requestProof' in original.source)
+      || typeof original.source.requestProof !== 'string' || !/^v1:[a-f0-9]{64}$/.test(original.source.requestProof)) {
       throw new RemoteError('session/request-unknown', 'original prompt identity cannot be established', {})
     }
-    if (!isDeepStrictEqual(original, source)) {
+    if (!isDeepStrictEqual(original.source, source)) {
       throw new RemoteError('session/request-conflict', 'request key already identifies a different prompt', {})
     }
     return true

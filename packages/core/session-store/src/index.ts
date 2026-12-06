@@ -13,6 +13,7 @@ import type { Scoped } from '@deepseek-ai/dsh-scope'
 import type { Message, ToolHistory } from '@deepseek-ai/dsh-llm'
 import {
   needsInheritedSeedMarker,
+  checkSessionLog,
   SessionLogOffset,
   SessionSeq,
   validateSessionEventData,
@@ -31,12 +32,14 @@ import type {
   SessionHeader,
   SessionId,
   SessionMessageProjection,
+  SessionSeedEventState,
   SessionSurface,
   SurfaceEventType,
   SurfaceIntent,
 } from '@deepseek-ai/dsh-session'
 import type { Session as SessionInterface, SessionStore as SessionStoreInterface } from '@deepseek-ai/dsh-session'
 import type { ReadonlySessionData, SessionData } from '@deepseek-ai/dsh-session-data'
+import { ArraySessionData } from '@deepseek-ai/dsh-session-data'
 import { SurfaceManager } from './surface.ts'
 import { requestContextStateDefinition, requestHeaderStateDefinition } from './request-header.ts'
 import { snapshotToolHistory, toolHistoryStateDefinition } from './tool-history.ts'
@@ -637,6 +640,12 @@ export class SessionStore extends Service implements SessionStoreInterface {
     const session = Session.fromData(data, { mode: options.mode, projections: this.projections })
     attachments.set(session, null)
     return session
+  }
+
+  /** Construct a detached observation over validated memory data, without opening persistence. */
+  prepareObservation(header: SessionHeader, events: readonly SessionEvent[], inheritedEventCount: SessionLogOffset, eventState: SessionSeedEventState): Session {
+    const log = checkSessionLog(header.id, structuredClone(header), events, inheritedEventCount, eventState)
+    return this.prepare(new ArraySessionData(log), { mode: 'restore' })
   }
 
   enter(session: SessionInterface): () => void {
