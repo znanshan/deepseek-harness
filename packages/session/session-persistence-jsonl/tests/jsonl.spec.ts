@@ -23,7 +23,7 @@ import { runLiveWritePathContract } from '../../session-persistence/tests/live-w
 import { LIVE_WRITE_BATCH_MAX_DELAY_MS, type JsonlSessionHandle, type JsonlHandleStorage } from '../src/storage.ts'
 import { JsonlGenerationSourceChangedError } from '../src/generation.ts'
 import SessionStore from '@deepseek-ai/dsh-session-store'
-import { MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { MemorySessionDataService, replaySessionFixture } from '@deepseek-ai/dsh-agent-loop-testkit'
 
 const statRace = vi.hoisted(() => ({
   path: undefined as string | undefined,
@@ -1502,6 +1502,10 @@ describe('JsonlSessionPersistence: durability and crash semantics', () => {
     })
 
     const [start, ...rest] = oneTurnLog()
+    const observer = new Context()
+    liveContexts.push(observer)
+    await observer.plugin(MemorySessionDataService)
+    const session = replaySessionFixture(observer, { id: m.id, header: handle.header, events: oneTurnLog(), inheritedEventCount: handle.inheritedEventCount, eventState: 'detached' })
     const inflight = handle.append([start!])
     // The append is in flight (inside the gated storage write) before close
     // starts, so close waits on the chain rather than refusing the append.
@@ -1509,7 +1513,7 @@ describe('JsonlSessionPersistence: durability and crash semantics', () => {
     const closing = handle.close()
     // A concurrently unwinding producer routes more events while close waits
     // on the blocked chain; the close loop must still drain them.
-    for (const event of rest) handle.enqueueLive(event, () => {})
+    for (const event of rest) handle.enqueueLive(session, event, () => {})
     gate.resolve(undefined)
     await inflight
     await closing

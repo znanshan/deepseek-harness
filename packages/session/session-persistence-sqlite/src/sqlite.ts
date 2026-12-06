@@ -12,7 +12,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { z } from 'zod'
 import { HarnessError } from '@deepseek-ai/dsh-llm'
 import { SESSION_FORMAT_VERSION, KNOWN_SESSION_EVENT_TYPES, SessionLogOffset, SessionId as sessionIdentity } from '@deepseek-ai/dsh-session'
-import type { SessionEvent, SessionHeader, SessionId } from '@deepseek-ai/dsh-session'
+import type { Session, SessionEvent, SessionHeader, SessionId } from '@deepseek-ai/dsh-session'
 import { assertContiguous, materializeAppendBatch, validateStoredEvents, SessionAlreadyExistsError,
   SessionAlreadyOwnedError, SessionFormatUnsupportedError, SessionHandleClosedError, SessionPersistenceCorruptionError,
   SessionPersistenceNotFoundError, SessionPersistenceRevision, SessionReadOnlyError,
@@ -222,6 +222,7 @@ export class SqliteStore {
   private readonly chains = new Map<SessionId, { head: number; nodes: Map<number, Segment> }>()
   private readonly handles = new Set<SqliteSessionHandle>()
   private readonly writers = new Map<SessionId, SqliteSessionHandle>()
+  private liveSessionFor: (id: SessionId) => Session | undefined = () => undefined
   /** Appended batches awaiting the next group commit, in arrival order. */
   private readonly commitQueue: PendingAppend[] = []
   private commitDrain: Promise<void> | undefined
@@ -897,7 +898,7 @@ export class SqliteStore {
     source: NonNullable<SessionPersistenceCreateOptions['parentSource']>, signal?: AbortSignal): Promise<SqliteSessionHandle> {
     // A live parent writer drains its admitted events first so the shared prefix is durable.
     const writer = this.writers.get(source.sessionId)
-    if (writer !== undefined) await (writer.closeCompletion ?? writer.flush())
+    if (writer !== undefined) await (writer.closeCompletion ?? writer.flushTracked())
     signal?.throwIfAborted()
     const events = materializeAppendBatch(source.events.slice(source.endSeq))
     assertContiguous(header.id, events, source.endSeq)
@@ -978,7 +979,7 @@ export class SqliteStore {
       const primed = await this.ensureWarm(db, header, row, signal)
       let handle: SqliteSessionHandle
       try {
-        handle = await this.admit(header, access, row.inherited_count, false, ownership)
+        handle = await this.admit(header, access, row.inherited_count, false, ownership, expected !== undefined)
       } catch (error: unknown) {
         if (!(error instanceof SessionAlreadyOwnedError) || retriedLease) throw error
         retriedLease = true
@@ -1089,7 +1090,7 @@ export class SqliteStore {
    * immediately before its first commit, so an unused create leaves no filesystem footprint.
    */
   private async admit(header: SessionHeader, access: SessionAccess, inheritedCount = 0, created = false,
-    ownership?: { release(): Promise<void> }): Promise<SqliteSessionHandle> {
+    ownership?: { release(): Promise<void> }, guardedRecovery = false): Promise<SqliteSessionHandle> {
     if (access === 'write' && this.writers.has(header.id)) throw new SessionAlreadyOwnedError(header.id)
     let lease = access === 'write' && !created
       ? ownership ?? await this.acquireWriteLease(header, false)
@@ -1109,9 +1110,13 @@ export class SqliteStore {
       }, () => {
         this.assertHealthy()
       },
-      SessionLogOffset(inheritedCount))
+      SessionLogOffset(inheritedCount), guardedRecovery)
       this.handles.add(handle)
-      if (access === 'write') this.writers.set(header.id, handle)
+      if (access === 'write') {
+        const live = this.liveSessionFor(header.id)
+        if (live !== undefined) handle.bindLive(live)
+        this.writers.set(header.id, handle)
+      }
       return handle
     } catch (error: unknown) {
       await lease?.release()
@@ -1330,6 +1335,12 @@ export class SqliteStore {
    */
   async stat(id: SessionId, signal?: AbortSignal): Promise<SessionPersistenceSnapshot | undefined> {
     this.check(); signal?.throwIfAborted()
+    return this.writerSnapshot(id)
+  }
+
+  /** Admitted writer drains retain access while store disposal joins their handles. */
+  async writerSnapshot(id: SessionId): Promise<SessionPersistenceSnapshot | undefined> {
+    this.assertHealthy()
     const pending = this.pendingCreates.get(id)
     // Each create mints its own head, so a closed unmaterialized create and a
     // later create of the same id never share a revision.
@@ -1433,10 +1444,12 @@ export class SqliteStore {
    * @param beforeClose - optional admitted-import settlement before handle teardown.
    */
   install(ctx: Context, beforeClose?: () => Promise<void>, hasStoredSession = async (id: SessionId) => await this.stat(id) !== undefined): void {
+    this.liveSessionFor = id => ctx.get('sessions')?.get(id)
     ctx.effect(() => async () => { await beforeClose?.(); await this.close() })
+    ctx.on('session/created', session => { this.writers.get(session.id)?.bindLive(session) })
     ctx.on('session/event', (session, event) => {
       const handle = this.writers.get(session.id)
-      if (handle !== undefined) void handle.receive(event).catch((error: unknown) => {
+      if (handle !== undefined && handle.bindLive(session)) void handle.receive(event).catch((error: unknown) => {
         ctx.logger.error(`SQLite persistence failed for ${session.id}: ${String(error)}`)
       })
     })
@@ -1449,12 +1462,14 @@ export class SqliteStore {
         }
         return
       }
-      await writer.flushRoutedPrefix(required)
-      if (this.writers.get(session.id) !== writer) throw new Error(`session "${session.id}": routed writer changed during checkpoint`)
+      await writer.flushRoutedPrefix(session, required)
+      if (this.writers.get(session.id) !== writer || !writer.ownsLive(session) || this.liveSessionFor(session.id) !== session) {
+        throw new Error(`session "${session.id}": routed writer changed during checkpoint`)
+      }
     })
     ctx.on('session/disposed', (session) => {
       const handle = this.writers.get(session.id)
-      if (handle !== undefined) void handle.close().catch((error: unknown) => {
+      if (handle !== undefined && handle.ownsLive(session)) void handle.close().catch((error: unknown) => {
         ctx.logger.error(`SQLite handle close failed for ${session.id}: ${String(error)}`)
       })
     })
@@ -1471,7 +1486,7 @@ export class SqliteStore {
   async flush(): Promise<void> {
     this.check()
     const results = await Promise.allSettled([...this.writers.values()].map(async (handle) => {
-      try { await handle.flush() } catch (error: unknown) {
+      try { await handle.flushTracked() } catch (error: unknown) {
         if (error instanceof SessionHandleClosedError) await handle.close(); else throw error
       }
     }))
@@ -1514,17 +1529,35 @@ export class SqliteSessionHandle implements SessionHandle {
   private closing: Promise<void> | undefined
   private failure: Error | undefined
   private primed: SessionEvent[] | undefined
+  private liveSession: Session | undefined
+  private verifiedLiveCount = -1
   private readonly buffer: LiveWriteBuffer
   constructor(readonly header: SessionHeader, readonly access: SessionAccess,
     private readonly store: SqliteStore,
     private readonly release: () => Promise<void>, private readonly acquireLease: () => Promise<void>,
     private readonly checkStorage: () => void,
-    readonly inheritedEventCount = SessionLogOffset(0)) {
+    readonly inheritedEventCount = SessionLogOffset(0), private guardedRecovery = false) {
     this.buffer = new LiveWriteBuffer({
       delayMs: LIVE_WRITE_BATCH_MAX_DELAY_MS,
       maxEvents: LIVE_WRITE_BATCH_MAX_EVENTS,
       enqueue: operation => this.enqueue(operation),
-      persist: batch => this.store.append(this.header, batch),
+      persist: async batch => {
+        const session = this.liveSession
+        // Explicit backend-local receive calls belong to the trusted handle
+        // owner, not the published Session route. The route installer binds
+        // its actual Session before admitting any event.
+        if (session === undefined) {
+          this.assertRecoveryAdmitted()
+          await this.store.append(this.header, batch)
+          return
+        }
+        const count = await this.verifyLivePrefix(session)
+        if (!isDeepStrictEqual(session.snapshotEvents(SessionLogOffset(count), SessionLogOffset(count + batch.length)), batch)) {
+          throw new Error(`session "${this.id}": routed batch differs from live Session`)
+        }
+        await this.store.append(this.header, batch)
+        this.verifiedLiveCount = count + batch.length
+      },
       retry: (error) => {
         if (error instanceof HarnessError && error.code === 'SESSION_STORAGE_PUBLICATION') {
           this.failure = error
@@ -1536,6 +1569,37 @@ export class SqliteSessionHandle implements SessionHandle {
     })
   }
   get id() { return this.header.id }
+
+  bindLive(session: Session): boolean {
+    if (this.guardedRecovery) return false
+    if (this.liveSession !== undefined) return this.liveSession === session
+    if (session.id !== this.id || session.inheritedEventCount !== this.inheritedEventCount
+      || !isDeepStrictEqual({ ...session.header, delegationDepth: session.header.delegationDepth ?? 0 },
+        { ...this.header, delegationDepth: this.header.delegationDepth ?? 0 })) return false
+    this.liveSession = session
+    return true
+  }
+
+  ownsLive(session: Session): boolean { return this.liveSession === session }
+
+  private assertRecoveryAdmitted(): void {
+    if (this.guardedRecovery) throw new Error(`session "${this.id}": recovery mutation is not admitted`)
+  }
+
+  private async verifyLivePrefix(session: Session): Promise<number> {
+    if (!this.ownsLive(session)) throw new Error(`session "${this.id}": routed writer belongs to a different live Session`)
+    const snapshot = await this.store.writerSnapshot(this.id)
+    if (snapshot === undefined) throw new SessionPersistenceNotFoundError(this.id)
+    const count = snapshot.eventCount ?? 0
+    if (this.verifiedLiveCount !== count) {
+      const prefix = await this.store.read(this.header, 0, count)
+      if (prefix.length !== count || !isDeepStrictEqual(session.snapshotEvents(SessionLogOffset(0), SessionLogOffset(count)), prefix)) {
+        throw new Error(`session "${this.id}": persisted prefix differs from live Session`)
+      }
+      this.verifiedLiveCount = count
+    }
+    return count
+  }
 
   /** Completion of an already-started close, including its final durability drain. */
   get closeCompletion(): Promise<void> | undefined { return this.closing }
@@ -1576,6 +1640,7 @@ export class SqliteSessionHandle implements SessionHandle {
     try { this.checkStorage() } catch (error: unknown) { return Promise.reject(asError(error)) }
     try {
       if (this.closed) throw new SessionHandleClosedError(this.id, 'receive')
+      this.assertRecoveryAdmitted()
       this.primed = undefined
       const batch = materializeAppendBatch([event])
       this.buffer.append(batch, (error) => { this.store.reportFailure(this.id, error) })
@@ -1608,7 +1673,9 @@ export class SqliteSessionHandle implements SessionHandle {
     return this.enqueue(async () => {
       options?.signal?.throwIfAborted()
       try {
+        this.verifiedLiveCount = -1
         await this.store.append(this.header, batch)
+        this.guardedRecovery = false
       } catch (error: unknown) {
         if (error instanceof HarnessError && error.code === 'SESSION_STORAGE_PUBLICATION') this.failure = error
         throw error
@@ -1617,13 +1684,23 @@ export class SqliteSessionHandle implements SessionHandle {
   }
 
   /** Check the actual stored event count before materializing the routed writer. */
-  async flushRoutedPrefix(required: SessionLogOffset): Promise<void> {
+  async flushRoutedPrefix(session: Session, required: SessionLogOffset): Promise<void> {
     this.check()
+    this.assertRecoveryAdmitted()
+    if (!this.bindLive(session)) throw new Error(`session "${this.id}": routed writer belongs to a different live Session`)
     await this.drainLive()
     const snapshot = await this.store.stat(this.id)
     if (snapshot === undefined || (snapshot.eventCount ?? 0) < required) {
       throw new Error(`session "${this.id}": routed writer missing required prefix`)
     }
+    await this.enqueue(async () => {
+      await this.verifyLivePrefix(session)
+      await this.store.materialize(this.header)
+    })
+  }
+
+  async flushTracked(): Promise<void> {
+    this.assertRecoveryAdmitted()
     await this.flush()
   }
 
@@ -1634,7 +1711,7 @@ export class SqliteSessionHandle implements SessionHandle {
     do { await this.drainLive() } while (this.buffer.length > 0)
     return this.enqueue(async () => {
       options?.signal?.throwIfAborted()
-      try { await this.store.materialize(this.header) }
+      try { await this.store.materialize(this.header); this.guardedRecovery = false }
       catch (error: unknown) {
         if (error instanceof HarnessError && error.code === 'SESSION_STORAGE_PUBLICATION') this.failure = error
         throw error

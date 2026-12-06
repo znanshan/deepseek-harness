@@ -30,6 +30,7 @@ import { LEASE_FILENAME, SessionWriteLease } from '../src/lease.ts'
 import type { JsonlSessionHandle } from '../src/storage.ts'
 import { sessionDir } from '../src/format.ts'
 import { brandString } from '@deepseek-ai/dsh-brand'
+import { MemorySessionDataService, replaySessionFixture } from '@deepseek-ai/dsh-agent-loop-testkit'
 
 // The lock's base name, duplicated for the hoisted mock factories: they run
 // while `../src/lease.ts` is still evaluating, before LEASE_FILENAME exists.
@@ -394,7 +395,12 @@ describe('cross-process write lock', () => {
 
     vi.spyOn(backend as unknown as { persistBatch: () => Promise<void> }, 'persistBatch')
       .mockRejectedValueOnce(new Error('injected drain refusal'))
-    holder.enqueueLive({ type: 'turn/start', seq: SessionSeq(2), time: 3, data: { turn: 2 } }, () => {})
+    const event = { type: 'turn/start', seq: SessionSeq(2), time: 3, data: { turn: 2 } } as const
+    const observer = new Context()
+    contexts.push(observer)
+    await observer.plugin(MemorySessionDataService)
+    const session = replaySessionFixture(observer, { id: holder.id, header: holder.header, events: [...EVENTS, event], inheritedEventCount: holder.inheritedEventCount, eventState: 'detached' })
+    holder.enqueueLive(session, event, () => {})
     failReleaseOnce()
     const outcome = await holder.close().then(() => undefined, (error: unknown) => error)
     expect(outcome).toBeInstanceOf(AggregateError)

@@ -84,7 +84,7 @@ export class PersistedSessionDataService extends SessionDataService {
         signal?.throwIfAborted()
       }
       if (closers.length > 0) await handle.append(closers)
-      return new PersistedSessionData(log, this.ctx, { handle, storedCount: log.events.length })
+      return new PersistedSessionData(log, this.ctx, { handle, storedCount: log.events.length, recoveryBarrierPending: true })
     } catch (error: unknown) {
       await handle.close().catch((_closeError: unknown) => {
         // The open failure remains primary when releasing the write handle fails.

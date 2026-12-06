@@ -12,6 +12,7 @@ import * as plugin from '../src/index.ts'
 import * as sqlitePersistence from '@deepseek-ai/dsh-session-persistence-sqlite'
 import { eventLines, generationLogPath, toHeaderLine } from '../src/format.ts'
 import { JsonlSessionHandle, type JsonlHandleStorage } from '../src/storage.ts'
+import { MemorySessionDataService, replaySessionFixture } from '@deepseek-ai/dsh-agent-loop-testkit'
 
 const parentId = SessionId('parent'), childId = SessionId('child')
 const header = (id: typeof parentId, isSeeded = false): SessionHeader => ({ version: SESSION_FORMAT_VERSION, id, createdAt: 0, isSeeded })
@@ -30,7 +31,7 @@ async function fixture(storage: 'sqlite' | 'jsonl' = 'sqlite') {
 }
 
 async function closingParent() {
-  const { storage } = await fixture('jsonl')
+  const { storage, ctx } = await fixture('jsonl')
   const id = SessionId('closing-parent')
   const writer = await storage.create(header(id)) as JsonlSessionHandle
   const backend = storage as typeof storage & JsonlHandleStorage
@@ -50,8 +51,10 @@ async function closingParent() {
   const completed: SessionEvent<'turn/end'> = {
     type: 'turn/end', seq: SessionSeq(1), time: 0, data: { turn: 1, reason: { kind: 'completed' } },
   }
-  writer.enqueueLive(first, () => {})
-  writer.enqueueLive(completed, () => {})
+  await ctx.plugin(MemorySessionDataService)
+  const session = replaySessionFixture(ctx, { id, header: writer.header, events: [first, completed], inheritedEventCount: writer.inheritedEventCount, eventState: 'detached' })
+  writer.enqueueLive(session, first, () => {})
+  writer.enqueueLive(session, completed, () => {})
   const closing = writer.close()
   const closed = closing.then(() => undefined, (error: unknown) => error)
   onTestFinished(async () => {

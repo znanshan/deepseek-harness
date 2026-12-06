@@ -743,6 +743,36 @@ describe('JsonlSessionPersistence: default Zstandard encoding', () => {
     expect(scanLog(await decodeCompleteFrames(repaired)).events).toEqual([...oneTurnLog(), ...secondTurn, ...thirdTurn])
   })
 
+  it('flush rewrites complete recovered records once without any new event', async () => {
+    const root = await freshRoot()
+    const ctx = await mount(root)
+    const header = meta('flush-recovered-checksum')
+    await writeLog(ctx.sessionPersistence, header, oneTurnLog())
+    const path = logPath(root, header.cwd, header.id, 'zstd')
+    const committed = await readFile(path)
+    const secondTurn: SessionEvent[] = [
+      { type: 'turn/start', seq: SessionSeq(6), time: 7, data: { turn: 2 } },
+      { type: 'turn/end', seq: SessionSeq(7), time: 8, data: { turn: 2, reason: { kind: 'completed' } } },
+    ]
+    const frame = await compressZstdFrame(secondTurn.map(e => JSON.stringify(e)).join('\n') + '\n')
+    await appendFile(path, frame.subarray(0, -1))
+    const torn = await readFile(path)
+    const refused = await ctx.sessionPersistence.open(header.id, 'write')
+    await refused.close()
+    expect(await readFile(path)).toEqual(torn)
+    const writer = await ctx.sessionPersistence.open(header.id, 'write')
+    try {
+      await writer.flush()
+      const repaired = await readFile(path)
+      expect(repaired.subarray(0, committed.length)).toEqual(committed)
+      expect(scanZstdFrames(repaired).tornStart).toBeUndefined()
+      expect(scanLog(await decodeCompleteFrames(repaired)).events).toEqual([...oneTurnLog(), ...secondTurn])
+      await writer.flush()
+      expect(await readFile(path)).toEqual(repaired)
+    } finally { await writer.close() }
+    expect((await readAll(ctx.sessionPersistence, header.id)).events).toEqual([...oneTurnLog(), ...secondTurn])
+  })
+
   it('rejects a complete frame containing a torn JSONL record', async () => {
     const root = await freshRoot()
     const ctx = await mount(root)

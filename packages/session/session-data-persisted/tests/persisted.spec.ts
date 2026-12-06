@@ -1,7 +1,7 @@
 /**
  * Persisted SessionData: creation, opens, read-only and writable instances, handle ownership, and forks.
  */
-import { mkdtemp, rm } from 'node:fs/promises'
+import { appendFile, mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context, FiberState } from '@deepseek-ai/cordis'
@@ -437,6 +437,24 @@ describe('fork', () => {
 })
 
 describe('with the JSONL backend', () => {
+  it('settles the admitted recovery barrier even when no new suffix exists', async () => {
+    const { ctx, data } = await service()
+    await ctx.plugin(JsonlPersistence, { root: await jsonlRoot(), compression: 'none' })
+    const created = await data.create(buildSessionHeader(id('recover-no-suffix')), { seed: turn(0) })
+    await created.flush()
+    await created.close()
+    const snapshot = (await ctx.sessionPersistence.stat(id('recover-no-suffix')))!
+    const path = snapshot.location!.path
+    const committed = await readFile(path)
+    await appendFile(path, '{"type":"turn/start"')
+    const reopened = await data.open(id('recover-no-suffix'), { mode: 'write', admitResume: () => true })
+    try {
+      await reopened.flush()
+      expect(await readFile(path)).toEqual(committed)
+      await ctx.sessionPersistence.flush()
+    } finally { await reopened.close() }
+  })
+
   it('releases the write handle on close so the Session reopens for writing, while views stay readable', async () => {
     const { ctx, data } = await service()
     await ctx.plugin(JsonlPersistence, { root: await jsonlRoot(), compression: 'none' })

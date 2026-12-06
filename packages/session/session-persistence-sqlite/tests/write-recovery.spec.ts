@@ -39,6 +39,36 @@ it('refuses an existing stored identity with no active writer', async () => {
   expect((await reader.read()).events).toHaveLength(1)
 })
 
+it('does not acknowledge an equal-length foreign persisted prefix as this live Session', async () => {
+  const { ctx } = await fixture()
+  const session = await createLiveSession(ctx, { id: SessionId('foreign-prefix') })
+  session.append('turn/start', { turn: 1 })
+  await using writer = await ctx.sessionPersistence.create(session.header)
+  const event = session.snapshotEvents()[0]!
+  await writer.append([{ ...event, time: event.time + 1 }])
+  const before = await ctx.sessionPersistence.stat(session.id)
+  await expect(ctx.sessions.flush(session)).rejects.toThrow(/prefix differs/)
+  expect(await ctx.sessionPersistence.stat(session.id)).toEqual(before)
+})
+
+it('does not route a guarded recovery claim before its explicit owner barrier', async () => {
+  const { ctx } = await fixture()
+  const session = await createLiveSession(ctx, { id: SessionId('guarded-claim') })
+  const initial = await ctx.sessionPersistence.create(session.header)
+  session.append('turn/start', { turn: 1 })
+  await ctx.sessions.flush(session)
+  await initial.close()
+  const before = (await ctx.sessionPersistence.stat(session.id))!
+  const writer = await ctx.sessionPersistence.open(session.id, 'write', { expectedCurrentRevision: before.revision })
+  try {
+    await expect(ctx.sessionPersistence.flush()).rejects.toThrow(/flush failed/)
+    await expect(ctx.sessions.flush(session)).rejects.toThrow(/not admitted/)
+    expect(await ctx.sessionPersistence.stat(session.id)).toEqual(before)
+    await writer.flush()
+    expect(await ctx.sessions.flush(session)).toBe(true)
+  } finally { await writer.close() }
+})
+
 it('refuses a writer that missed the required live prefix before materialization', async () => {
   const { ctx } = await fixture()
   const session = await createLiveSession(ctx, { id: SessionId('missing-prefix') })

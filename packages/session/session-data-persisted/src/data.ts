@@ -30,6 +30,7 @@ export class ReadonlyPersistedSessionData extends ReadonlyArraySessionData {
   readonly persistedEventCount?: SessionLogOffset
   private readonly handle: SessionHandle | undefined
   private storedCount: number
+  private recoveryBarrierPending: boolean
   private queue: Promise<void> = Promise.resolve()
   private closing: Promise<void> | undefined
 
@@ -47,12 +48,14 @@ export class ReadonlyPersistedSessionData extends ReadonlyArraySessionData {
       readonly handle?: SessionHandle
       readonly storedCount?: number
       readonly persistedEventCount?: SessionLogOffset
+      readonly recoveryBarrierPending?: boolean
     } = {},
   ) {
     super(log)
     this.ctx = ctx
     this.handle = options.handle
     this.storedCount = options.storedCount ?? 0
+    this.recoveryBarrierPending = options.recoveryBarrierPending ?? false
     if (options.persistedEventCount !== undefined) this.persistedEventCount = options.persistedEventCount
   }
 
@@ -72,6 +75,10 @@ export class ReadonlyPersistedSessionData extends ReadonlyArraySessionData {
       const suffix = this.snapshotEvents(SessionLogOffset(this.storedCount))
       if (suffix.length > 0) await handle.append(suffix)
       this.storedCount += suffix.length
+      if (this.recoveryBarrierPending) {
+        await handle.flush()
+        this.recoveryBarrierPending = false
+      }
     })
   }
 
