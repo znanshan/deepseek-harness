@@ -506,13 +506,16 @@ export class Session implements SessionFace {
    * land in promptError (same error-strip display slot). A subagent address
    * routes through `subagents.interruptByUser`, authorized on the target Session
    * without requiring a live parent Agent.
+   * @param messageId - exact original message for routed cancellation, when explicitly selected.
    * @returns the cancel result.
    */
-  async cancel(): Promise<RemoteResult<{ accepted: true }>> {
+  async cancel(messageId?: MessageId): Promise<RemoteResult<{ accepted: true }>> {
     const address = this.address
     const result = address !== undefined
-      ? await this.remote.subagents.interruptByUser(address.childSessionId)
-      : await this.remote.session.cancel({ sessionId: this.sessionId })
+      ? messageId === undefined
+        ? await this.remote.subagents.interruptByUser(address.childSessionId)
+        : { ok: false as const, error: new RemoteError('gateway/bad-request', 'Targeted cancellation requires a public Session', {}) }
+      : await this.remote.session.cancel({ sessionId: this.sessionId, ...(messageId === undefined ? {} : { messageId }) })
     if (!result.ok) {
       this.promptError = { op: 'stop', error: result.error }
       this.notifier.markDirty()

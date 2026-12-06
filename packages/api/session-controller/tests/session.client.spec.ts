@@ -9,6 +9,7 @@ import { describe, expect, onTestFinished, vi } from 'vitest'
 import { SessionSeq, type SessionEvent } from '@deepseek-ai/dsh-session/types'
 import type { AttachmentId } from '@deepseek-ai/dsh-attachment/types'
 import { brandString } from '@deepseek-ai/dsh-brand'
+import type { MessageId } from '@deepseek-ai/dsh-llm/types'
 import type { SessionId } from '@deepseek-ai/dsh-api-remotes/client'
 import { RemoteStreamCarrierError } from '@deepseek-ai/dsh-api-gateway/client'
 import { RemoteError, type RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
@@ -840,6 +841,15 @@ describe('paging', () => {
 describe('prompt and cancel errors', () => {
   const CHILD = { parentSessionId: PARENT, childSessionId: SID, mode: 'continuable' } as const
 
+  it('does not widen exact message cancellation into a whole-child interrupt', async ({ mock, start }) => {
+    const session = await sessionBench(mock, start, SID, { address: CHILD })
+    const result = await session.cancel(brandString<MessageId>('original-human'))
+    expect(result.ok).toBe(false)
+    expect(mock.log.calls('subagents/interruptByUser')).toEqual([])
+    expect(mock.log.requests('session/cancel')).toEqual([])
+    expect(session.getSnapshot().promptError?.op).toBe('stop')
+  })
+
   it('routes an addressed child through non-activating history, continuation prompt, and interrupt only', async ({ mock, start }) => {
     const session = await sessionBench(mock, start, SID, { address: CHILD })
     await session.open()
@@ -1307,6 +1317,14 @@ describe('remaining branches', () => {
     repairPull.resolve(history(plainTurn(SessionSeq(0), 0, '旧', '页'))) // repair result: stale, dropped
     await resynced
     expect(eventSeqs(session)).toEqual(plainTurn(SessionSeq(6), 1, 'c', 'd').map(event => event.seq))
+  })
+
+  it('sends exact cancellation for an explicitly selected original message', async ({ mock, start }) => {
+    const session = await sessionBench(mock, start, SID)
+    const messageId = brandString<MessageId>('original-human')
+    const result = await session.cancel(messageId)
+    expect(result.ok).toBe(true)
+    expect(mock.log.requests('session/cancel')).toEqual([{ sessionId: SID, messageId }])
   })
 
   it('successful cancel leaves no promptError', async ({ mock, start }) => {

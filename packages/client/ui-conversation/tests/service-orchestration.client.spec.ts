@@ -108,6 +108,17 @@ describe('ConversationController', () => {
     await b.runtime.dispose()
   })
 
+  it('preserves the explicit original message in scoped cancellation', async () => {
+    const b = await bench()
+    try {
+      await b.scoped.cancel('original-human' as MessageId)
+      await b.scoped.cancel()
+      expect(b.cancel.mock.calls).toEqual([['original-human'], []])
+    } finally {
+      await b.runtime.dispose()
+    }
+  })
+
   it('folds Session business failures into callback rejections', async () => {
     const b = await bench()
     b.prompt.mockResolvedValueOnce({ ok: false, error: new RemoteError('session/agent-busy', 'busy', { reason: 'busy' }) } as never)

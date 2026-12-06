@@ -59,10 +59,11 @@ export interface IConversation {
    */
   updateQueue(itemId: MessageId, action: QueueAction): Promise<void>
   /**
-   * Cancel the scoped session's in-flight turn while preserving its pending Queue.
+   * Cancel the scoped turn or an explicitly selected original Human message.
+   * @param messageId - exact original for routed cancellation, when selected.
    * @returns completion; failures reject as in send.
    */
-  cancel(): Promise<void>
+  cancel(messageId?: MessageId): Promise<void>
   /**
    * Pull one older history page for the scoped session.
    * @returns completion of the page pull.
@@ -558,10 +559,14 @@ export class ConversationController extends Service implements IConversation {
     }
   }
 
-  /** Cancel the scoped session's in-flight turn while preserving Queue (failures land in promptError and reject, as in send). */
-  async cancel(): Promise<void> {
+  /**
+   * Cancel through the scoped Session; failures land in promptError and reject.
+   * @param messageId - exact original for routed cancellation, when selected.
+   * @returns completion after the Host responds.
+   */
+  async cancel(messageId?: MessageId): Promise<void> {
     const session = this.scopedSession('cancel')
-    const result = await session.cancel()
+    const result = messageId === undefined ? await session.cancel() : await session.cancel(messageId)
     if (!result.ok) throw new Error(`conversation.cancel failed: ${result.error.code}: ${result.error.message}`)
   }
 

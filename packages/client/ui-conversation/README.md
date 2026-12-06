@@ -268,3 +268,5 @@ Serialization of the empty retry message depends on the adapter. Prefix reuse de
 None.
 
 </details>
+
+The scoped conversation service forwards `cancel(messageId)` to the Session client only for an explicitly selected original message. With no argument, it keeps the standard in-session Stop behavior. A message-scoped request on a child Session is rejected locally and never becomes a whole-child interrupt.

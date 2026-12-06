@@ -131,9 +131,10 @@ export interface ISession {
   /**
    * Cancel the running turn. Pending queued work remains and resumes in FIFO
    * order after the Host reaches cancellation quiescence.
+   * @param messageId - original Human message selected for routed cancellation.
    * @returns acceptance, or the business error.
    */
-  cancel(): Promise<RemoteResult<{ accepted: true }>>
+  cancel(messageId?: MessageId): Promise<RemoteResult<{ accepted: true }>>
   /**
    * Rename this session (explicit user title; pins it against automatic
    * regeneration).
