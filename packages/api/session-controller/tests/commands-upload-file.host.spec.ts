@@ -14,11 +14,12 @@ import type {
 } from '@deepseek-ai/dsh-attachment'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { MessageSource, UserMessage } from '@deepseek-ai/dsh-llm'
-import { type SessionId, SessionLogOffset, type SessionEvent } from '@deepseek-ai/dsh-session'
+import { type Session, type SessionId, SessionLogOffset, type SessionEvent } from '@deepseek-ai/dsh-session'
 import SessionStore from '@deepseek-ai/dsh-session-store'
 import CommandRuntime from '@deepseek-ai/dsh-commands'
 import { createScope } from '@deepseek-ai/dsh-scope'
 import FileUploads from '@deepseek-ai/dsh-client-file-upload'
+import RemoteAccessService from '@deepseek-ai/dsh-api-remote-access'
 import type { FileUploadReceiptId } from '@deepseek-ai/dsh-client-file-upload/types'
 import type { PeerId, Principal, RemoteInvocation } from '@deepseek-ai/dsh-typert-protocol'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
@@ -227,6 +228,13 @@ describe('Session file uploads', () => {
 
   it('only admits a scoped upload receipt for its issuing principal', async () => {
     const { ctx, controller, uploads, agent, followup } = await uploadHarness()
+    new RemoteAccessService(ctx)
+    ctx.remoteAccess.registerPolicy('test-guest', {
+      bindings: () => [{
+        role: { name: 'fixture:upload', resource: 'session', actions: ['fileUploads/upload'] },
+        resource: { kind: 'session', id: agent.id },
+      }],
+    })
     const principal: Principal = { kind: 'test-guest', guest: 'uploader' }
     const other: Principal = { kind: 'test-guest', guest: 'other' }
     const signal = new AbortController().signal
@@ -276,8 +284,84 @@ describe('Session file uploads', () => {
     expect(uploads.resolve(agent, receipt.receiptId, principal)).toBeUndefined()
   })
 
+  it('rechecks an independently qualified encoded upload before storage and receipt publication', async () => {
+    const { ctx, agent, uploads, saveFile } = await uploadHarness()
+    new RemoteAccessService(ctx)
+    const principal: Principal = { kind: 'test-guest', guest: 'qualified-uploader' }
+    const signal = new AbortController().signal
+    const request = { data: 'AQID', name: 'fixture.txt' }
+    const invocation: RemoteInvocation = {
+      request: { namespace: 'fileUploads', method: 'upload', args: { agentId: agent.id, request } },
+      service: 'fileUploads',
+      peer: { id: 'upload-peer' as PeerId, ctx, principal, interactions: 'answer', signal, dispose: async () => {} },
+      signal,
+      uplink: <In>(): AsyncIterable<In> => ({ [Symbol.asyncIterator]: () => ({ next: async () => ({ done: true, value: undefined }) }) }),
+    }
+    let permitted = false
+    const seen: string[] = []
+    const dispose = ctx.remoteAccess.registerPolicy('test-guest', {
+      bindings: () => [{
+        role: { name: 'fixture:upload', resource: 'session', actions: ['fileUploads/upload'] },
+        resource: { kind: 'session', id: agent.id },
+      }],
+      qualifyCall: async () => ({ kind: 'allow' }),
+      qualifyObserved: (call, effect) => {
+        const cut = effect as { kind: string; session: Session }
+        seen.push(cut.kind)
+        return permitted && call.args?.agentId === agent.id && cut.session === agent.session
+          && ['file-upload-storage', 'file-upload-receipt'].includes(cut.kind)
+          ? { kind: 'allow' } : { kind: 'deny', reason: 'no-allow' }
+      },
+    })
+    const upload = () => ctx.extend({ invocation }).fileUploads.upload(agent, request, signal)
+    const before = agent.session.snapshotEvents()
+    await expect(upload()).rejects.toMatchObject({ code: 'remote-access/denied' })
+    expect(saveFile).not.toHaveBeenCalled()
+    permitted = true
+    const save = saveFile.getMockImplementation() as (input: SaveFileAttachment) => Promise<FileAttachmentRef>
+    saveFile.mockImplementationOnce(async (input) => {
+      const file = await save(input)
+      permitted = false
+      return file
+    })
+    await expect(upload()).rejects.toMatchObject({ code: 'remote-access/denied' })
+    expect(seen).toContain('file-upload-receipt')
+    expect(agent.session.snapshotEvents()).toEqual(before)
+    permitted = true
+    const receipt = await upload()
+    expect(uploads.resolve(agent, receipt.receiptId, principal)).toEqual({ type: 'file', attachment: receipt.file })
+    expect(uploads.resolve(agent, receipt.receiptId)).toBeUndefined()
+    await dispose()
+    await expect(upload()).rejects.toMatchObject({ code: 'remote-access/denied' })
+    expect(saveFile).toHaveBeenCalledTimes(2)
+    const bindings = () => [{
+      role: { name: 'fixture:upload', resource: 'session' as const, actions: ['fileUploads/upload' as const] },
+      resource: { kind: 'session' as const, id: agent.id },
+    }]
+    const releasePlain = ctx.remoteAccess.registerPolicy('test-guest', { bindings })
+    saveFile.mockImplementationOnce(async (input) => {
+      const file = await save(input)
+      await releasePlain()
+      ctx.remoteAccess.registerPolicy('test-guest', {
+        bindings,
+        qualifyCall: async () => ({ kind: 'deny', reason: 'no-allow' }),
+        qualifyObserved: () => ({ kind: 'deny', reason: 'no-allow' }),
+      })
+      return file
+    })
+    await expect(upload()).rejects.toMatchObject({ code: 'remote-access/denied' })
+    expect(saveFile).toHaveBeenCalledTimes(3)
+  })
+
   it('requires distinct observed admission to consume a staged attachment in a qualified prompt', async () => {
     const { ctx, controller, uploads, agent, followup } = await uploadHarness()
+    new RemoteAccessService(ctx)
+    ctx.remoteAccess.registerPolicy('test-guest', {
+      bindings: () => [{
+        role: { name: 'fixture:upload', resource: 'session', actions: ['fileUploads/upload'] },
+        resource: { kind: 'session', id: agent.id },
+      }],
+    })
     const principal: Principal = { kind: 'test-guest', guest: 'qualified-uploader' }
     const foreign: Principal = { kind: 'test-guest', guest: 'foreign-uploader' }
     const signal = new AbortController().signal

@@ -58,6 +58,8 @@ Host 插件提供 `ctx.fileUploads`。它拥有经过认证的流式路由、编
 
 每个上传凭证只属于一个准确的 Session 和发放主体，每个请求只使用一个已选定载体。载体不支持的 stream 会在发送请求体前失败。
 
+非 Owner 的编码 Remote 上传在存储字节前和发放凭证前，均由 Host 重新检查 Session 授权。具有额外调用资格核验的策略须分别准入同一活跃普通 Session 上的两个实际效果。存储期间撤权会阻止凭证发放，已存储的内容可能保留。原始 HTTP 路由仍仅限 Owner。
+
 -----
 
 <a id="further-exploration"></a>
