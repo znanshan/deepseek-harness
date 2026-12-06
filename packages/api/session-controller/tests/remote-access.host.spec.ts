@@ -8,6 +8,10 @@
  */
 
 import { Context } from '@deepseek-ai/cordis'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import * as JsonlPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
 import type { AttachmentId } from '@deepseek-ai/dsh-attachment/types'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import type { Agent } from '@deepseek-ai/dsh-agent'
@@ -15,7 +19,7 @@ import { mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deep
 import TypertGatewayService from '@deepseek-ai/dsh-api-gateway'
 import type { RemoteAccessBinding, RemoteAccessRole } from '@deepseek-ai/dsh-api-remote-access'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
-import type { SessionId } from '@deepseek-ai/dsh-session'
+import { buildSessionHeader, SessionSeq, type SessionId } from '@deepseek-ai/dsh-session'
 import { remoteMethods, type PeerId, type PeerScope, type Principal, type RemoteInvocation } from '@deepseek-ai/dsh-typert-protocol'
 import TypertRegistry from '@deepseek-ai/dsh-typert-registry'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -109,6 +113,95 @@ function message(text: string) {
 }
 
 describe('Session Controller access', () => {
+  it('qualifies the actual follow opening and refuses subsequent frames after observed eligibility is withdrawn', async () => {
+    const { ctx, shared } = await harness()
+    await ctx.plugin(TypertGatewayService)
+    let allowed = false
+    ctx.remoteAccess.registerPolicy('test-guest', {
+      bindings: () => [{
+        role: { name: 'test:follow', resource: 'session', actions: ['session/follow'] },
+        resource: { kind: 'session', id: SHARED },
+      }],
+      qualifyCall: async () => ({ kind: 'allow' }),
+      qualifyObserved: (_request, effect) => {
+        const cut = effect as { kind: string; observation: import('@deepseek-ai/dsh-session-query').SessionObservation }
+        return allowed && cut.kind === 'session-follow-opening' && cut.observation.header.id === SHARED
+          ? { kind: 'allow' } : { kind: 'deny', reason: 'no-allow' }
+      },
+    })
+    const peer: PeerScope = { id: 'qualified-follow-peer' as PeerId, ctx, principal: GUEST, interactions: 'none',
+      signal: new AbortController().signal, dispose: async () => {} }
+    const follow = async () => (await ctx.typertGateway.stream({ peer, namespace: 'session', method: 'follow',
+      args: { request: { address: { kind: 'session', sessionId: SHARED } } } }))[Symbol.asyncIterator]()
+    const denied = await follow()
+    try { await expect(denied.next()).rejects.toMatchObject({ code: 'remote-access/denied' }) }
+    finally { await denied.return?.() }
+    allowed = true
+    const opened = await follow()
+    try {
+      expect((await opened.next()).value).toMatchObject({ type: 'snapshot' })
+      allowed = false
+      shared.session.append('user/message', message('private after cut'), { surfaceOp: 'append' })
+      await expect(opened.next()).rejects.toMatchObject({ code: 'remote-access/denied' })
+    } finally { await opened.return?.() }
+  })
+
+  it('qualifies a real cold follow recovery before writing the interrupted closers', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dsh-follow-guard-'))
+    const ctx = new Context()
+    const id = brandString<SessionId>('cold-follow-guard')
+    try {
+      await ctx.plugin(TypertRegistry)
+      await mountAgentLoopTestDependencies(ctx)
+      await ctx.plugin(JsonlPersistence, { root, compression: 'none' })
+      await mountAgentLoopTestHarness(ctx)
+      const writer = await ctx.sessionPersistence.create(buildSessionHeader(id, { cwd: root }))
+      await writer.append([{ type: 'turn/start', seq: SessionSeq(0), time: 1, data: { turn: 1 } }])
+      await writer.close()
+      const stored = (await ctx.sessionPersistence.stat(id))!
+      const path = stored.location!.path
+      const before = await readFile(path)
+      await createSessionTestController(ctx, { defaultModelSelection: () => ({ provider: 'p', model: 'm' }), cwd: root })
+      await ctx.plugin(TypertGatewayService)
+      let allowResume = false
+      const checked = vi.fn((_request, effect: unknown) => {
+        const cut = effect as { kind: string; observation?: { header: { id: SessionId } }; session?: Agent['session'] }
+        if (cut.kind === 'session-follow-opening' && cut.observation?.header.id === id) return { kind: 'allow' as const }
+        if (cut.kind === 'session-resume' && cut.session?.id === id && allowResume) return { kind: 'allow' as const }
+        return { kind: 'deny' as const, reason: 'no-allow' as const }
+      })
+      ctx.remoteAccess.registerPolicy('test-guest', {
+        bindings: () => [{ role: { name: 'test:cold-follow', resource: 'session', actions: ['session/follow'] }, resource: { kind: 'session', id } }],
+        qualifyCall: async () => ({ kind: 'allow' }),
+        qualifyObserved: checked,
+      })
+      const peer: PeerScope = { id: 'qualified-cold-follow' as PeerId, ctx, principal: GUEST, interactions: 'none', signal: new AbortController().signal, dispose: async () => {} }
+      const follow = async () => (await ctx.typertGateway.stream({ peer, namespace: 'session', method: 'follow',
+        args: { request: { address: { kind: 'session', sessionId: id }, activate: true } } }))[Symbol.asyncIterator]()
+      const failure = vi.fn()
+      ctx.on('api-session/error', failure)
+      const denied = await follow()
+      try {
+        expect((await denied.next()).value).toMatchObject({ type: 'snapshot' })
+        await vi.waitFor(() => expect(failure.mock.calls.length > 0 || ctx.agents.get(id) !== undefined).toBe(true))
+        expect(failure).toHaveBeenCalledWith(id, 'Session activation is unavailable')
+        expect(ctx.agents.get(id)).toBeUndefined()
+        expect(ctx.sessions.get(id)).toBeUndefined()
+        expect(await readFile(path)).toEqual(before)
+        expect(checked.mock.calls.some(([, effect]) => (effect as { kind: string }).kind === 'session-resume')).toBe(true)
+      } finally { await denied.return?.() }
+      allowResume = true
+      const admitted = await follow()
+      try {
+        expect((await admitted.next()).value).toMatchObject({ type: 'snapshot' })
+        await vi.waitFor(() => expect(ctx.agents.get(id)).toBeDefined())
+        expect(ctx.sessions.get(id)?.snapshotEvents().map(event => event.type)).toContain('turn/end')
+      } finally { await admitted.return?.() }
+    } finally {
+      await ctx.fiber.dispose()
+      await rm(root, { recursive: true, force: true })
+    }
+  })
   it('requires both call qualification and the actual projected read cut', async () => {
     const { ctx, shared, hidden } = await harness()
     await ctx.plugin(TypertGatewayService)
