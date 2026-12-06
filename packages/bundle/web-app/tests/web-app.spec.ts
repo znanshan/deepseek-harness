@@ -69,6 +69,36 @@ function shellContributions(ctx: Context): BashContribution[] {
 }
 
 describe('web-app runtime glue', () => {
+  it.each([false, true])('waits for launcher readiness before entry publication (dispose=%s)', async (dispose) => {
+    const ctx = context()
+    ctx.provide(DSH_LAUNCH_ENVIRONMENT_KEY, createLaunchEnvironmentSnapshot([{ source: 'process', values: {} }]))
+    const listeners = new Set<() => void>()
+    ctx.provide('appReady', { onReady(listener) { listeners.add(listener); return () => { listeners.delete(listener) } } })
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+    const open = vi.spyOn(internals, 'openBrowser').mockResolvedValue(undefined)
+    ctx.on('webserver/entry-url', (baseUrl, entries) => {
+      entries.push({ label: 'dsh web', url: `${baseUrl}/?token=fixture`, open: true })
+    })
+    apply(ctx, new Config({ openBrowser: true, printUrl: true, surfaceContext: false }))
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(log).not.toHaveBeenCalled()
+    expect(open).not.toHaveBeenCalled()
+    expect(listeners.size).toBe(1)
+    const stale = [...listeners]
+    if (dispose) {
+      await ctx.fiber.dispose()
+      expect(listeners.size).toBe(0)
+    }
+    for (const listener of stale) listener()
+    if (dispose) {
+      expect(log).not.toHaveBeenCalled()
+      expect(open).not.toHaveBeenCalled()
+    } else {
+      expect(log).toHaveBeenCalledWith('dsh web: http://127.0.0.1:4567/?token=fixture')
+      expect(open).toHaveBeenCalledOnce()
+    }
+  })
+
   it.each([
     { mode: 'omitted', enabled: true },
     { mode: 'disabled', enabled: false },

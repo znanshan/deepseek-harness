@@ -260,6 +260,9 @@ export interface RunProfileOptions {
   packageManager?: ProfileContext['packageManager']
   /** Trusted installation selection; omission preserves native Owner mode. */
   carrierPrincipal?: ProfileContext['carrierPrincipal']
+  /** Installation-owned audit of the settled tree, before application readiness.
+   * Rejection disposes startup resources; it is not a Profile setting. */
+  verifyStartup?: (ctx: Context) => void | Promise<void>
 }
 
 /** Detach credential-free principal JSON before any asynchronous startup work. */
@@ -384,7 +387,11 @@ export async function runProfile(options: RunProfileOptions): Promise<{ ctx: Con
     if (!signalShutdown.signal.aborted
       && ctx.fiber.state === FiberState.ACTIVE
       && ctx.get('loader') !== undefined) {
-      appReady.commit()
+      await options.verifyStartup?.(ctx)
+      // The audit can await observations while shutdown disposes the tree.
+      if (!signalShutdown.signal.aborted
+        && ctx.fiber.state === FiberState.ACTIVE
+        && ctx.get('loader') !== undefined) appReady.commit()
     }
     return { ctx, shutdown }
   } catch (error) {

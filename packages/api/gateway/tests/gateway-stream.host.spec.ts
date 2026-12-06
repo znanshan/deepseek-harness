@@ -4,7 +4,7 @@ import { queryObjects } from 'node:v8'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import WebSocket, { type RawData } from 'ws'
 import { Context, symbols } from '@deepseek-ai/cordis'
-import { apply as applyConnection, inject as connectionInject } from '@deepseek-ai/dsh-client-connection'
+import { apply as applyConnection, inject as connectionInject, type HostConnectionService } from '@deepseek-ai/dsh-client-connection'
 import WebServer from '@deepseek-ai/dsh-host-webserver'
 import { MAX_TIMER_DELAY_MS } from '@deepseek-ai/dsh-timeout'
 import type { AppReady } from '@deepseek-ai/dsh-cmdline'
@@ -397,7 +397,7 @@ describe('Typert Remote streams', () => {
     if (alreadyReady) startup.commit()
     const { ctx } = await setup(true, {}, startup)
     if (!alreadyReady) {
-      expect(startup.pending).toBe(1)
+      expect(startup.pending).toBe(3)
       expect(await acceptsSocket(ctx)).toBe(false)
       startup.commit()
     }
@@ -405,10 +405,34 @@ describe('Typert Remote streams', () => {
     expect(startup.pending).toBe(0)
   })
 
-  it('withdraws a pending WebSocket startup subscription when the Gateway unloads', async () => {
+  it('blocks HTTP and unary carrier dispatch until startup commits', async () => {
+    const startup = new StartupProbe()
+    const { ctx, service } = await setup(true, {}, startup)
+    const unary = vi.spyOn(service, 'unary')
+    const origin = `http://127.0.0.1:${ctx.webServer.port}`
+    const cookie = await browserCookie(ctx)
+    const request = () => new Request(origin + '/api/feed/unary', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({ type: 'client-request', rpcId: 'startup-test', method: 'feed/unary', payload: { args: { label: 'probe' } } }),
+    })
+    expect((await fetch(request())).status).toBe(503)
+    const shared = (ctx.connection as HostConnectionService).createSharedFetchHandler('/api')
+    const directCarrier = await shared.fetch(request(), ctx.connection.browserPeer)
+    expect(directCarrier.status).toBe(200)
+    expect(await directCarrier.json()).toMatchObject({ rpcId: 'startup-test', result: { ok: false, error: { code: 'gateway/service-unavailable' } } })
+    expect(unary).not.toHaveBeenCalled()
+    await expect(ctx.typertGateway.invoke({ namespace: 'feed', method: 'unary', args: { label: 'trusted' }, peer: ctx.connection.browserPeer })).resolves.toBe('trusted')
+    startup.commit()
+    const response = await fetch(request())
+    expect(response.status).toBe(200)
+    expect(await response.json()).toMatchObject({ rpcId: 'startup-test', result: { ok: true, value: 'probe' } })
+  })
+
+  it('withdraws pending startup subscriptions when the Gateway unloads', async () => {
     const startup = new StartupProbe()
     const { ctx } = await setup(true, {}, startup)
-    expect(startup.pending).toBe(1)
+    expect(startup.pending).toBe(3)
     await ctx.fiber.dispose()
     expect(startup.pending).toBe(0)
     // A launcher commit can already hold a copy of the cancelled listener.

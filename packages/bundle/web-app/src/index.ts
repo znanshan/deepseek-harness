@@ -18,6 +18,7 @@ import { dirname, join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import { auditStartupEntries } from '@deepseek-ai/dsh-app-boot'
+import type {} from '@deepseek-ai/dsh-cmdline'
 import type {} from '@deepseek-ai/dsh-client-connection'
 import * as FrontendStatic from '@deepseek-ai/dsh-host-frontend-static'
 import { bindUrlHost, isLoopbackHost, type WebEntryUrl } from '@deepseek-ai/dsh-host-webserver'
@@ -249,6 +250,15 @@ export function apply(ctx: Context, config: Config): void {
           console.error(`web-app: could not open the default browser because ${reason}; use the dsh web URL printed at startup`)
         })
       }
+    }
+    const ready = ctx.get('appReady')
+    if (ready !== undefined) {
+      ctx.effect(() => {
+        let closed = false
+        const cancel = ready.onReady(() => { if (!closed) announceReady() })
+        return () => { closed = true; cancel() }
+      }, 'web-app: application readiness')
+      return
     }
     const settled = ctx.get('loader')?.await()
     if (settled === undefined) announceReady()

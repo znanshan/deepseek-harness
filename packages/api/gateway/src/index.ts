@@ -242,8 +242,9 @@ export class TypertGatewayService extends Service implements TypertGateway {
 
   /**
    * Register the Gateway against the active Typert registry.
-   * WebSocket admission waits for launcher-owned application readiness when supplied;
-   * direct invocation and in-process streams remain available independently.
+   * Carrier unary dispatch and WebSocket admission wait for launcher-owned
+   * application readiness when supplied; direct invocation and in-process
+   * streams remain available independently.
    * @param ctx - owning Host Context with Typert registry access.
    * @param config - validated Gateway transport configuration.
    */
@@ -254,10 +255,19 @@ export class TypertGatewayService extends Service implements TypertGateway {
       this.srcClaims = undefined
     })
     ctx.inject(['connection'], (connectionCtx) => {
+      const ready = connectionCtx.get('appReady')
+      let admitted = ready === undefined
+      if (ready !== undefined) connectionCtx.effect(() => {
+        let closed = false
+        const cancel = ready.onReady(() => { if (!closed) admitted = true })
+        return () => { closed = true; admitted = false; cancel() }
+      }, 'api-gateway: unary application readiness')
       connectionCtx.connection.rpc.intercept(
         '/api',
         endpoint => this.claimsEndpoint(endpoint),
-        (endpoint, payload, signal, peer) => this.dispatchRpc(endpoint, payload, signal, peer),
+        (endpoint, payload, signal, peer) => admitted
+          ? this.dispatchRpc(endpoint, payload, signal, peer)
+          : Promise.resolve(rpcFailure(new TypertGatewayError('gateway/service-unavailable', endpoint, 'application startup has not committed'))),
       )
     })
     ctx.inject(['connection', 'webServer'], (webCtx) => {

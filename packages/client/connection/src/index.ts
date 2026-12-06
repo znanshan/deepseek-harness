@@ -3,6 +3,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import z from '@deepseek-ai/schemastery'
 import type {} from '@deepseek-ai/dsh-attachment'
+import type {} from '@deepseek-ai/dsh-cmdline'
 // Activates the webServer Context merge used below.
 import type { WebRoute } from '@deepseek-ai/dsh-host-webserver'
 import { API_PATH } from './api-path.ts'
@@ -121,6 +122,13 @@ export function apply(ctx: Context, config?: ConnectionConfig): void {
     const connection = new HostConnectionService(connectionCtx, trustedHosts)
     connectionCtx.inject(['webServer'], (webCtx) => {
       assertImageBodyCapacity(webCtx, maxRequestBodyBytes)
+      const ready = webCtx.get('appReady')
+      let admitted = ready === undefined
+      if (ready !== undefined) webCtx.effect(() => {
+        let closed = false
+        const cancel = ready.onReady(() => { if (!closed) admitted = true })
+        return () => { closed = true; admitted = false; cancel() }
+      }, 'client-connection: application readiness')
       const fetchHandler = connection.createSharedFetchHandler(API_PATH)
       const route: WebRoute = {
         kind: 'prefix',
@@ -128,6 +136,11 @@ export function apply(ctx: Context, config?: ConnectionConfig): void {
         auth: 'required',
         handler: async (req, res, peer) => {
           if (peer === undefined || res.destroyed) return
+          if (!admitted) {
+            res.writeHead(503)
+            res.end('application startup has not committed')
+            return
+          }
           await webCtx.waterfall('connection/request', req, res, () => bridge(req, res, fetchHandler, peer, maxRequestBodyBytes))
         },
       }

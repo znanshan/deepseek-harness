@@ -33,6 +33,9 @@
       "path": "../../attachment/attachment"
     },
     {
+      "path": "../../boot/cmdline"
+    },
+    {
       "path": "../../core/scope"
     },
     {

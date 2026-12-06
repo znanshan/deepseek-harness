@@ -3992,6 +3992,9 @@ importers:
       '@deepseek-ai/dsh-client-config':
         specifier: workspace:*
         version: link:../config
+      '@deepseek-ai/dsh-cmdline':
+        specifier: workspace:*
+        version: link:../../boot/cmdline
       '@deepseek-ai/dsh-credentials':
         specifier: workspace:*
         version: link:../../credentials/credentials
