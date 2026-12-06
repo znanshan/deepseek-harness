@@ -1,11 +1,11 @@
 import type { Context } from '@deepseek-ai/cordis'
-import type {
-  ConversationNodeDefinition, ConversationPreviousContext,
-} from '@deepseek-ai/dsh-client-ui-conversation/client'
+import type { UserMessage } from '@deepseek-ai/dsh-llm/types'
+import type { ConversationNodeDefinition } from '@deepseek-ai/dsh-client-ui-conversation/client'
 
 interface InboxIdentity {
   readonly id: string
   readonly source: { readonly kind: string }
+  readonly content: UserMessage['content']
 }
 
 interface InboxSplice {
@@ -18,6 +18,7 @@ interface InboxSplice {
 interface PendingSnapshot {
   readonly kind: 'snapshot'
   readonly ids: readonly InboxIdentity[]
+  readonly knownPrefix: boolean
 }
 
 interface PendingSplice {
@@ -43,12 +44,26 @@ export interface InboxState {
    * messages in this order, so this message is the claim's first steering row.
    */
   readonly firstClaimedHuman: string | undefined
+  /** Exact human claims in this turn not yet observed as transcript rows. */
+  readonly unpresented: readonly UnpresentedInput[]
 }
 
-const EMPTY_PENDING: PendingState = { kind: 'snapshot', ids: [] }
-const EMPTY_CURRENT_CLAIMED: ReadonlySet<string> = new Set()
+/** A claim coordinate and effective input, not an execution receipt. */
+export interface UnpresentedInput {
+  readonly messageId: string
+  readonly claimSeq: number
+  readonly content: UserMessage['content']
+}
 
-function materializePending(state: PendingState): InboxIdentity[] {
+const EMPTY_PENDING: PendingState = { kind: 'snapshot', ids: [], knownPrefix: true }
+const EMPTY_CURRENT_CLAIMED: ReadonlySet<string> = new Set()
+const EMPTY_UNPRESENTED: readonly UnpresentedInput[] = []
+const EMPTY_STATE: InboxState = {
+  pending: EMPTY_PENDING, currentClaimed: EMPTY_CURRENT_CLAIMED,
+  claimSeq: -1, firstClaimedHuman: undefined, unpresented: EMPTY_UNPRESENTED,
+}
+
+function materializePending(state: PendingState): { pending: InboxIdentity[]; knownPrefix: boolean } {
   const splices: PendingSplice[] = []
   let current = state
   while (current.kind === 'splice') {
@@ -56,10 +71,17 @@ function materializePending(state: PendingState): InboxIdentity[] {
     current = current.previous
   }
   const pending = [...current.ids]
+  let knownPrefix = current.knownPrefix
   for (const splice of splices.reverse()) {
+    knownPrefix &&= splice.start >= 0 && splice.start + splice.removedCount <= pending.length
     pending.splice(splice.start, splice.removedCount, ...splice.inserted)
   }
-  return pending
+  return { pending, knownPrefix }
+}
+
+function withoutUnpresented(state: InboxState, ids: readonly string[]): InboxState {
+  if (!state.unpresented.some(input => ids.includes(input.messageId))) return state
+  return { ...state, unpresented: state.unpresented.filter(input => !ids.includes(input.messageId)) }
 }
 
 function withoutInserted(
@@ -82,25 +104,30 @@ function withoutInserted(
  * later `user/message`.
  */
 function applySplice(
-  previous: ConversationPreviousContext<InboxState> | undefined,
+  previous: InboxState,
   splice: InboxSplice,
   seq: number,
 ): InboxState {
-  const priorPending = previous?.state.pending ?? EMPTY_PENDING
+  const priorPending = previous.pending
   const inserted = splice.inserted
   const removedCount = splice.removedCount ?? 0
   if (removedCount > 0 && splice.outcome !== 'canceled') {
-    const pending = materializePending(priorPending)
+    const { pending, knownPrefix } = materializePending(priorPending)
+    const exact = knownPrefix && splice.start >= 0 && splice.start + removedCount <= pending.length
     const removed = pending.splice(splice.start, removedCount, ...inserted)
     return {
-      pending: { kind: 'snapshot', ids: pending },
+      pending: { kind: 'snapshot', ids: pending, knownPrefix: exact },
       currentClaimed: new Set(removed.map(message => message.id)),
       claimSeq: seq,
       firstClaimedHuman: removed.find(message => message.source.kind === 'user')?.id,
+      unpresented: exact && inserted.length === 0
+        ? [...previous.unpresented, ...removed.filter(message => message.source.kind === 'user' && Array.isArray(message.content))
+          .map(message => ({ messageId: message.id, claimSeq: seq, content: message.content }))]
+        : previous.unpresented,
     }
   }
   const currentClaimed = withoutInserted(
-    previous?.state.currentClaimed ?? EMPTY_CURRENT_CLAIMED,
+    previous.currentClaimed,
     inserted,
   )
   return {
@@ -112,8 +139,9 @@ function applySplice(
       inserted,
     },
     currentClaimed,
-    claimSeq: previous?.state.claimSeq ?? -1,
-    firstClaimedHuman: previous?.state.firstClaimedHuman,
+    claimSeq: previous.claimSeq,
+    firstClaimedHuman: previous.firstClaimedHuman,
+    unpresented: previous.unpresented,
   }
 }
 
@@ -121,11 +149,19 @@ function inboxDefinition(target: 'next-step' | 'next-turn'): ConversationNodeDef
   const kind = `inbox-${target}`
   return {
     kind,
-    match: event => event.type === 'agent/inbox/spliced' && event.data.target === target
+    match: event => event.type === 'agent/inbox/spliced' || event.type === 'turn/start'
+      || (event.type === 'user/message' && event.surfaceOp === 'append')
       ? { id: String(event.seq), role: 'start' } : null,
     start: (_context, match, reader) => {
-      if (match.event.type !== 'agent/inbox/spliced') throw new Error('inbox start requires agent/inbox/spliced')
-      return applySplice(reader.previous<InboxState>(kind), match.event.data, match.event.seq)
+      const previous = reader.previous<InboxState>(kind)?.state ?? EMPTY_STATE
+      const event = match.event
+      if (event.type === 'turn/start') {
+        return previous.unpresented.length === 0 ? previous : { ...previous, unpresented: EMPTY_UNPRESENTED }
+      }
+      if (event.type === 'user/message') return withoutUnpresented(previous, [String(event.data.id)])
+      if (event.type !== 'agent/inbox/spliced') throw new Error('inbox start requires a splice, turn start, or user message')
+      const state = withoutUnpresented(previous, event.data.inserted.map(message => message.id))
+      return event.data.target === target ? applySplice(state, event.data, event.seq) : state
     },
     update: context => context.state,
     publication: () => 'none',

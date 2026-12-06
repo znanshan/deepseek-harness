@@ -3332,6 +3332,73 @@ describe('built-in conversation node Definitions', () => {
   })
 })
 
+it('discloses the exact edited input claimed but not recorded before a later step failed', () => {
+  const initial = textMessage('initial', 'first input')
+  const queued = textMessage('later', 'original queued input')
+  const edited = textMessage('later', 'edited queued input')
+  const canceled = textMessage('canceled', 'removed before claim')
+  const entries = [
+    at(0, 'agent/inbox/spliced', { target: 'next-turn', start: 0, inserted: [initial] }),
+    at(1, 'turn/start', { turn: 1 }),
+    at(2, 'agent/inbox/spliced', { target: 'next-turn', start: 0, removedCount: 1, inserted: [] }),
+    at(3, 'step/start', { turn: 1, step: 1 }),
+    at(4, 'user/message', initial, { surfaceOp: 'append' }),
+    at(5, 'agent/inbox/spliced', { target: 'next-step', start: 0, inserted: [queued, canceled] }),
+    at(6, 'agent/inbox/spliced', { target: 'next-step', start: 0, removedCount: 1, inserted: [edited], outcome: 'canceled' }),
+    at(7, 'agent/inbox/spliced', { target: 'next-step', start: 1, removedCount: 1, inserted: [], outcome: 'canceled' }),
+    at(8, 'step/end', { turn: 1, step: 1 }),
+    at(9, 'agent/inbox/spliced', { target: 'next-step', start: 0, removedCount: 1, inserted: [] }),
+  ]
+  const end = at(10, 'turn/end', { turn: 1, reason: { kind: 'error', error: { code: 'UNKNOWN', message: 'pre-step failed' } } })
+  const expected = [{ messageId: 'later', claimSeq: 9, content: edited.content }]
+  const live = assembler(entries)
+  live.append(end)
+  live.flush()
+  expect(node(snapshot(live), 'turn-error')?.data).toMatchObject({ unpresentedInputs: expected })
+  expect(node(snapshot(assembler([...entries, end])), 'turn-error')?.data).toMatchObject({ unpresentedInputs: expected })
+})
+
+
+it('keeps distinct unrecorded claims within their turn, including a completed turn', () => {
+  const first = textMessage('first', 'rewritten away')
+  const second = textMessage('second', 'also not recorded')
+  const entries = [
+    at(0, 'agent/inbox/spliced', { target: 'next-turn', start: 0, inserted: [first] }),
+    at(1, 'turn/start', { turn: 1 }),
+    at(2, 'agent/inbox/spliced', { target: 'next-turn', start: 0, removedCount: 1, inserted: [] }),
+    at(3, 'step/start', { turn: 1, step: 1 }),
+    at(4, 'step/end', { turn: 1, step: 1 }),
+    at(5, 'agent/inbox/spliced', { target: 'next-step', start: 0, inserted: [second] }),
+    at(6, 'agent/inbox/spliced', { target: 'next-step', start: 0, removedCount: 1, inserted: [] }),
+    at(7, 'turn/end', { turn: 1, reason: { kind: 'completed' } }),
+  ]
+  const expected = [
+    { messageId: 'first', claimSeq: 2, content: first.content },
+    { messageId: 'second', claimSeq: 6, content: second.content },
+  ]
+  expect(node(snapshot(assembler(entries)), 'turn-error')?.data).toMatchObject({
+    disclosureOnly: true, unpresentedInputs: expected,
+  })
+  const partial = assembler(entries.slice(1), true)
+  expect(node(snapshot(partial), 'turn-error')?.data).toMatchObject({ unpresentedInputs: expected.slice(1) })
+  partial.prepend(entries.slice(0, 1), false)
+  partial.flush()
+  expect(node(snapshot(partial), 'turn-error')?.data).toMatchObject({ unpresentedInputs: expected })
+})
+
+it('does not disclose a claim requeued under the same identity or already recorded', () => {
+  const first = textMessage('first', 'requeued')
+  const second = textMessage('second', 'recorded')
+  const entries = [
+    at(0, 'agent/inbox/spliced', { target: 'next-turn', start: 0, inserted: [first, second] }),
+    at(1, 'turn/start', { turn: 1 }),
+    at(2, 'agent/inbox/spliced', { target: 'next-turn', start: 0, removedCount: 2, inserted: [] }),
+    at(3, 'agent/inbox/spliced', { target: 'next-step', start: 0, inserted: [first] }),
+    at(4, 'user/message', second, { surfaceOp: 'append' }),
+    at(5, 'turn/end', { turn: 1, reason: { kind: 'aborted', reason: { kind: 'user' } } }),
+  ]
+  expect(node(snapshot(assembler(entries)), 'turn-error')).toBeUndefined()
+})
 
 it('retains a sign-out cancellation notice when reopening a partial turn', () => {
   const value = assembler([

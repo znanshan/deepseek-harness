@@ -70,6 +70,8 @@ Text and reasoning contribute to Assistant visibility only when they contain a n
 <a id="command-and-failure-rows"></a>
 ## Command and failure rows
 
+Chat discloses human inputs whose exact Inbox claim is visible in the loaded history but whose append-only `user/message` row was not recorded by the time the owning Turn ended. The notice uses the effective queued content, including edits, and excludes canceled, requeued, or already recorded inputs. Loading earlier history can supply missing claim evidence. This is a presentation of observed history, not a transcript message, execution receipt, or retry control; it changes neither the Session log nor the model input.
+
 Subagent result notices use the Users icon and show only the localized execution outcome in their heading, without a task description or child ID. Completed means that execution ended normally, not that its output passed validation. Historical notices without a readable outcome retain the generic title; unfamiliar outcomes display “Subagent run ended unexpectedly”. Expanded notices preserve their original model-facing body.
 
 Automatic compaction shows a progress row until a checkpoint lands or the operation ends. Completed automatic and manual rows show the replaced item and token counts. Chat opens the recorded `compaction/summary` text in a temporary sidebar tab. Rows disable the opener while the document viewer or summary sequence is unavailable; the row displays read errors.

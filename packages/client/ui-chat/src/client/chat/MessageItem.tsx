@@ -10,7 +10,8 @@ import {
 import type {
   ChatNodeOwnerProps, ChatNodeViewProps, ChatViewSlotProps, UserContentAttachment, UserContentData, UserContentInput,
 } from '../contract/slots.ts'
-import type { ModelRetryNode, TurnErrorNode, UserMessageNode } from '../contract/snapshot.ts'
+import type { ModelRetryNode, UserMessageNode } from '../contract/snapshot.ts'
+import type { TurnErrorChatData } from '../conversation-nodes/turn-error.ts'
 import { CommandStatusRow } from './CommandStatusRow.tsx'
 import { CompactionItem, type CompactionRowInjected } from './CompactionItem.tsx'
 import { ContextInjectionRow } from './ContextInjectionRow.tsx'
@@ -160,15 +161,15 @@ function ModelRetryItem({ node, active, inFlight, failed, grouped, inspect, t }:
 
 /** Persistent, turn-positioned feedback for a terminal failure. */
 function TurnErrorItem({ node, t }: {
-  node: TurnErrorNode
+  node: TurnErrorChatData
   t: ChatViewSlotProps['t']
 }) {
   return (
     <div className={css.turnErrorRow} role="status">
-      <StateDot state="error" className={css.turnErrorDot} />
+      <StateDot state={node.disclosureOnly === true ? 'warning' : 'error'} className={css.turnErrorDot} />
       <div className={css.turnErrorCopy}>
-        <span className={css.turnErrorTitle}>{node.code === 'ACCOUNT_SIGNED_OUT' || node.code === 'INTERRUPTED' ? t('message.taskStopped') : t('message.turnError')}</span>
-        <span className={css.turnErrorMessage}>{failureMessage(node.message, node.code, t)}</span>
+        <span className={css.turnErrorTitle}>{node.disclosureOnly === true ? t('message.failure.unpresentedInput') : node.code === 'ACCOUNT_SIGNED_OUT' || node.code === 'INTERRUPTED' ? t('message.taskStopped') : t('message.turnError')}</span>
+        {node.disclosureOnly !== true && <span className={css.turnErrorMessage}>{failureMessage(node.message, node.code, t)}</span>}
       </div>
       {node.code !== undefined && node.code !== 'INTERRUPTED' && <code className={css.turnErrorCode}>{node.code}</code>}
     </div>
@@ -454,8 +455,27 @@ export const RetryNodeView = memo(function RetryNodeView({ node, inspectRequest,
 })
 
 /** Terminal turn-error keyed Chat renderer. */
-export const TurnErrorNodeView = memo(function TurnErrorNodeView({ node, t }: ChatNodeViewProps<'turn-error'>) {
-  return <TurnErrorItem node={node.data} t={t} />
+export const TurnErrorNodeView = memo(function TurnErrorNodeView({ node, t, loadImage, renderFactorySlot }: ChatNodeViewProps<'turn-error'>) {
+  return (
+    <>
+      <TurnErrorItem node={node.data} t={t} />
+      {node.data.unpresentedInputs !== undefined && (
+        <div data-unpresented-inputs>
+          {node.data.disclosureOnly !== true && <div className={css.turnErrorMessage}>{t('message.failure.unpresentedInput')}</div>}
+          {node.data.unpresentedInputs.map(input => (
+            <UserStyleBubble
+              key={`${input.claimSeq}:${input.messageId}`}
+              node={UNDECORATED_ROW}
+              renderSlotChain={NO_MESSAGE_SOURCE}
+              content={input.content}
+              renderFactorySlot={renderFactorySlot}
+              loadImage={loadImage}
+            />
+          ))}
+        </div>
+      )}
+    </>
+  )
 })
 
 /** Max-tokens turn-end notice keyed Chat renderer. */
