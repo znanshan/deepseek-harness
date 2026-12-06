@@ -349,6 +349,7 @@ export interface InputState {
 export interface SubmitAttempt {
   readonly seq: number
   readonly signal: AbortSignal
+  readonly draftRev?: number
   /** Clipboard-projection draft captured when the user sent. */
   readonly draftSnapshot: string
   /** Reference chips of the sent draft, captured with it. */
@@ -376,6 +377,7 @@ export type InputEvent =
   /** Enter submission with the current clipboard projection, its reference chips, its quotes, and its attachments. */
   | {
     readonly type: 'enter'
+    readonly draftRev?: number
     /** Explicit retry may submit an empty draft through the default sink. */
     readonly allowEmpty?: boolean
     readonly mode: InputSubmitMode

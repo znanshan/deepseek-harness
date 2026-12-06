@@ -242,7 +242,8 @@ export class ConversationController extends Service implements IConversation {
     attachmentIds: readonly DraftAttachmentId[],
     mode: InputSubmitMode,
     signal?: AbortSignal,
-    accept?: () => void,
+    accept?: () => boolean | void | Promise<boolean>,
+    draftGeneration?: string,
   ): Promise<SubmitOutcome> {
     const attachments = this.resolveDraftAttachments(attachmentIds)
     if (attachments.length !== attachmentIds.length) {
@@ -283,19 +284,31 @@ export class ConversationController extends Service implements IConversation {
       }),
     )
     // The composer owns the attachments until the Host accepts the prompt.
-    const ownership = { accepted: false, retiredUnobserved: false }
+    let localSettlement: Promise<boolean> | undefined
+    let retirement: PendingSubmissionRetirement | undefined
+    const retire = (settlement: PendingSubmissionRetirement): void => {
+      if (settlement.reason === 'observed') this.settleSubmittedAttachments(session.sessionId, attachments, settlement)
+      else this.releaseDraftAttachments(attachments)
+    }
+    const acceptReceipt = (receipt?: { accepted: true }): Promise<boolean> => {
+      if (receipt?.accepted !== true) return Promise.resolve(false)
+      if (localSettlement !== undefined) return localSettlement
+      localSettlement = Promise.resolve().then(async () => {
+        try { return await accept?.() !== false }
+        catch { return false }
+        finally { if (retirement !== undefined) retire(retirement) }
+      })
+      return localSettlement
+    }
     const submission = session.beginSubmission({
       mode,
       text,
       attachments: pendingAttachments,
-      onAccept: () => {
-        ownership.accepted = true
-        accept?.()
-      },
+      ...(draftGeneration === undefined ? {} : { draftGeneration }),
+      onAccept: acceptReceipt,
       onRetire: (settlement) => {
-        if (settlement.reason === 'observed') this.settleSubmittedAttachments(session.sessionId, attachments, settlement)
-        else if (ownership.accepted) this.releaseDraftAttachments(attachments)
-        else ownership.retiredUnobserved = true
+        if (localSettlement !== undefined) void localSettlement.then(() => retire(settlement))
+        else retirement = settlement
       },
     })
     let content: Parameters<SessionFace['prompt']>[0]
@@ -310,9 +323,7 @@ export class ConversationController extends Service implements IConversation {
     // Visual acceptance is not an RPC acknowledgement.
     const result = await session.prompt(content, mode, signal, submission.requestId)
     if (!result.ok) return { kind: 'error' }
-    ownership.accepted = true
-    // An accepted prompt whose echo already retired unobserved, as when its queue entry was removed.
-    if (ownership.retiredUnobserved) this.releaseDraftAttachments(attachments)
+    await acceptReceipt(result.value)
     return { kind: 'success' }
   }
 

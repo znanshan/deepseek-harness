@@ -107,6 +107,7 @@ export class SubmitMachine {
   private beginAttempt(
     mode: InputSubmitMode,
     draft: string,
+    draftRev: number | undefined,
     occurrences: readonly Occurrence[],
     quotes: readonly DraftQuote[],
     attachmentIds: readonly DraftAttachmentId[],
@@ -117,6 +118,7 @@ export class SubmitMachine {
     const attempt: SubmitAttempt = {
       seq: this.seq,
       signal: controller.signal,
+      ...draftRev === undefined ? {} : { draftRev },
       draftSnapshot: draft,
       occurrences,
       quotes,
@@ -137,15 +139,15 @@ export class SubmitMachine {
 
   private onEnter(ev: Extract<InputEvent, { type: 'enter' }>): readonly InputEffect[] {
     if (this.phase === 'adjudicating' || this.phase === 'submitting' || this.phase === 'sending') return []
-    const { mode, draft, occurrences, quotes, attachmentIds, submission } = ev
+    const { mode, draft, draftRev, occurrences, quotes, attachmentIds, submission } = ev
     if (this.phase === 'claimed' && this.claim !== undefined) {
-      const attempt = this.beginAttempt(mode, draft, occurrences, quotes, attachmentIds, submission)
+      const attempt = this.beginAttempt(mode, draft, draftRev, occurrences, quotes, attachmentIds, submission)
       this.phase = 'submitting'
       return [{ type: 'begin-submit', attempt, claim: this.claim, args: argsAfter(draft, this.claim.token) }]
     }
     const trimmed = draft.trim()
     if (trimmed === '' && attachmentIds.length === 0 && ev.allowEmpty !== true) return []
-    const attempt = this.beginAttempt(mode, draft, occurrences, quotes, attachmentIds, submission)
+    const attempt = this.beginAttempt(mode, draft, draftRev, occurrences, quotes, attachmentIds, submission)
     if (trimmed.startsWith('/')) {
       this.phase = 'adjudicating'
       return [{ type: 'adjudicate', attempt, draft }]

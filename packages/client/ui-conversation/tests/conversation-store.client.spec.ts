@@ -33,6 +33,26 @@ describe('createConversationStore', () => {
     expect(readConversationViewPreference(sessionId)).toBe('chat')
   })
 
+  it('a cooperating browser writer cannot replace a successor generation with a stale clear', async () => {
+    const id = 'same-text-successor' as SessionId
+    const lock = { request: async (_name: string, callback: () => unknown) => callback() }
+    vi.stubGlobal('navigator', { locks: lock })
+    const first = createConversationStore().create(id)
+    first.actions.setDraft('same text')
+    await vi.waitFor(() => expect(readConversationDraft(id).text).toBe('same text'))
+    const second = createConversationStore().create(id)
+    second.actions.setDraft('intermediate')
+    await vi.waitFor(() => expect(readConversationDraft(id).text).toBe('intermediate'))
+    second.actions.setDraft('same text')
+    await vi.waitFor(() => expect(readConversationDraft(id).text).toBe('same text'))
+    const successor = localStorage.getItem(`${KEY}.${id}`)
+    first.actions.setDraft('')
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(localStorage.getItem(`${KEY}.${id}`)).toBe(successor)
+    expect(readConversationDraft(id).text).toBe('same text')
+    expect(JSON.parse(successor!).generation).toEqual(expect.any(String))
+  })
+
   it('does not reset a more recent View preference when persisting a draft', () => {
     const sessionId = 'view-race' as SessionId
     const writer = createConversationStore().create(sessionId)

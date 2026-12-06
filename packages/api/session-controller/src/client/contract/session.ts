@@ -36,6 +36,8 @@ export interface BeginSubmissionInput {
   readonly text: string
   /** Ordered image previews and durable file metadata matching the upcoming prompt attachments. */
   readonly attachments: readonly PendingSubmissionAttachment[]
+  /** Exact browser-owned saved draft generation; absent for direct prompts. */
+  readonly draftGeneration?: string
   /**
    * Called on a successful prompt RPC receipt, independently of echo retirement.
    * An Inbox observation can publish the echo but cannot settle the submission.

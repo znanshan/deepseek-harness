@@ -10,15 +10,18 @@ export interface PromptIntent {
   readonly version: 1
   readonly requestId: SessionRequestId
   readonly requestProof: string
+  readonly draftGeneration?: string
   readonly clientTimeZone?: string
 }
 
-export async function createPromptIntent(request: SessionPromptRequest): Promise<PromptIntent> {
+export async function createPromptIntent(request: SessionPromptRequest, draftGeneration?: string): Promise<PromptIntent> {
+  if (draftGeneration !== undefined && draftGeneration.length === 0) throw new Error('invalid draft generation')
   const bytes = new TextEncoder().encode(promptProofInput(request))
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))
   return {
     version: 1, requestId: request.requestId,
     requestProof: 'v1:' + Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join(''),
+    ...(draftGeneration === undefined ? {} : { draftGeneration }),
     ...(request.clientTimeZone === undefined ? {} : { clientTimeZone: request.clientTimeZone }),
   }
 }
@@ -28,11 +31,14 @@ function isIntent(value: unknown): value is PromptIntent {
   const record = value as Partial<PromptIntent>
   return record.version === 1 && typeof record.requestId === 'string' && record.requestId.length > 0
     && typeof record.requestProof === 'string' && /^v1:[a-f0-9]{64}$/.test(record.requestProof)
+    && Object.keys(record).every(key => ['version', 'requestId', 'requestProof', 'draftGeneration', 'clientTimeZone'].includes(key))
+    && (record.draftGeneration === undefined || (typeof record.draftGeneration === 'string' && record.draftGeneration.length > 0))
     && (record.clientTimeZone === undefined || (typeof record.clientTimeZone === 'string' && record.clientTimeZone.length > 0))
 }
 
 function sameIntent(a: PromptIntent, b: PromptIntent): boolean {
   return a.requestId === b.requestId && a.requestProof === b.requestProof && a.clientTimeZone === b.clientTimeZone
+    && a.draftGeneration === b.draftGeneration
 }
 
 function openIntents(): Promise<IDBDatabase> {

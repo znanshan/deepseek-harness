@@ -1,9 +1,11 @@
 /** Per-session Conversation store shared by the shell body and header. */
 import { defineStore, type EngineStoreHandle } from '@deepseek-ai/dsh-client-store'
+import { randomUUID } from '@deepseek-ai/dsh-util-crypto'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { ConversationFocus, ConversationStoreState, ConversationViewRequest } from './contract/views.ts'
 import type { DraftInput, DraftSnapshot } from './contract/draft-editor.ts'
-import { parseStoredDraft } from './draft.ts'
+import { parseStoredDraft, resolveDraftInput } from './draft.ts'
+import type { SubmitOutcome } from './contract/input.ts'
 
 const CONVERSATION_STORE_KEY = 'dsh.conversation'
 const CONVERSATION_VIEW_KEY = 'dsh.conversation-view'
@@ -16,6 +18,140 @@ type ConversationActions = {
   completeViewRequest: (draft: ConversationStoreState) => void
 }
 
+function decodeRecord(raw: string | null): Record<string, unknown> | undefined {
+  if (raw === null) return undefined
+  const value: unknown = JSON.parse(raw)
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? value as Record<string, unknown> : {}
+}
+
+function browserLocks(): LockManager | undefined {
+  return typeof navigator === 'undefined' ? undefined : (navigator as Partial<Navigator>).locks
+}
+
+function browserDraftOwnerEnabled(): boolean {
+  if (typeof window === 'undefined') return false
+  try { return window.indexedDB !== undefined || browserLocks() !== undefined }
+  catch { return true }
+}
+
+const EMPTY_DRAFT: DraftSnapshot = { text: '', references: [] }
+
+function generationOf(record: Record<string, unknown> | undefined): string | undefined {
+  return typeof record?.generation === 'string' && record.generation.length > 0
+    && parseStoredDraft(record.draft) !== undefined ? record.generation : undefined
+}
+
+/** Session-scoped cooperating draft writer. Web Locks serialize physical
+ * record changes, not Host execution or disk durability. */
+export class DraftOwner {
+  readonly initial: DraftSnapshot
+  private expected: string | null | undefined
+  private desired: string
+  private pending: Promise<boolean> = Promise.resolve(true)
+
+  constructor(private readonly key: string) {
+    let draft: DraftSnapshot | undefined
+    try {
+      this.expected = localStorage.getItem(key)
+      if (this.expected !== null) {
+        draft = parseStoredDraft(decodeRecord(this.expected)?.draft)
+        if (draft === undefined) this.expected = undefined
+      }
+    } catch { this.expected = undefined }
+    this.initial = resolveDraftInput(draft ?? '')
+    this.desired = JSON.stringify(this.initial)
+  }
+
+  private async mutate<T>(fn: () => T): Promise<T> {
+    const locks = browserLocks()
+    if (locks === undefined) throw new Error('Draft locking is unavailable')
+    return locks.request(this.key, fn)
+  }
+
+  private replace(draft: DraftSnapshot): string {
+    const generation = randomUUID()
+    const raw = JSON.stringify({ ...viewState(readRecord(this.key)), draft, generation })
+    localStorage.setItem(this.key, raw)
+    if (localStorage.getItem(this.key) !== raw) throw new Error('Draft write could not be confirmed')
+    this.expected = raw
+    return generation
+  }
+
+  write(input: DraftInput): Promise<boolean> {
+    const draft = resolveDraftInput(input)
+    const encoded = JSON.stringify(draft)
+    if (encoded === this.desired) return this.pending
+    this.desired = encoded
+    this.pending = this.pending.then(async (saved) => {
+      if (!saved) return false
+      await this.mutate(() => {
+        if (this.expected === undefined || localStorage.getItem(this.key) !== this.expected) {
+          throw new Error('Draft generation changed')
+        }
+        this.replace(draft)
+      })
+      return true
+    }).catch(() => false)
+    return this.pending
+  }
+
+  /** Reserve one exact saved generation before dispatch. A newer valid
+   * generation is a successor to preserve, even when its text is identical. */
+  async admit(
+    signal: AbortSignal, notice: string, run: (settle: () => Promise<boolean>, generation: string) => Promise<SubmitOutcome>,
+  ): Promise<SubmitOutcome> {
+    const conflict = (): SubmitOutcome => ({ kind: 'error', text: notice })
+    const locks = browserLocks()
+    if (locks === undefined) return conflict()
+    return locks.request(this.key + ':submit', { ifAvailable: true }, async (lock) => {
+      if (lock === null || !await this.pending || this.expected === undefined || signal.aborted) return conflict()
+      let generation: string
+      let original: string | null | undefined
+      try {
+        generation = await this.mutate(() => {
+          if (this.expected === undefined || localStorage.getItem(this.key) !== this.expected || signal.aborted) {
+            throw new Error('Draft generation changed')
+          }
+          const record = decodeRecord(this.expected)
+          const value = generationOf(record) ?? this.replace(parseStoredDraft(record?.draft) ?? EMPTY_DRAFT)
+          original = this.expected
+          return value
+        })
+      } catch { return conflict() }
+      const originalDesired = this.desired
+      if (signal.aborted || original === undefined) return conflict()
+      const settle = async (): Promise<boolean> => {
+        let confirmed = false
+        try {
+          if (!await this.pending && this.desired !== originalDesired) return false
+          confirmed = await this.mutate(() => {
+            const current = localStorage.getItem(this.key)
+            if (current !== original) {
+              const successor = generationOf(decodeRecord(current))
+              return successor !== undefined && successor !== generation
+            }
+            if (this.desired !== originalDesired) return false
+            this.replace(EMPTY_DRAFT)
+            return true
+          })
+          return confirmed
+        } catch { return false }
+        finally {
+          // A settled editor's local clear is only a mirror. Do not publish
+          // it over a successor or retry a failed physical clear.
+          if (confirmed && this.desired === originalDesired) this.desired = JSON.stringify(EMPTY_DRAFT)
+        }
+      }
+      return run(settle, generation)
+    })
+  }
+}
+
+export function createDraftOwner(sessionId: SessionId | string): DraftOwner | undefined {
+  return browserDraftOwnerEnabled() ? new DraftOwner(scopedKey(CONVERSATION_STORE_KEY, sessionId)) : undefined
+}
+
 function scopedKey(base: string, scopeKey?: string): string {
   return scopeKey === undefined ? base : `${base}.${scopeKey}`
 }
@@ -24,10 +160,7 @@ function scopedKey(base: string, scopeKey?: string): string {
 function readRecord(key: string): Record<string, unknown> | undefined {
   try {
     if (typeof localStorage === 'undefined') return undefined
-    const raw = localStorage.getItem(key)
-    if (raw === null) return undefined
-    const value: unknown = JSON.parse(raw)
-    return typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : {}
+    return decodeRecord(localStorage.getItem(key))
   } catch { return {} }
 }
 
@@ -48,7 +181,7 @@ function writeRecord(key: string, value: object): void {
  * Declare per-session draft persistence and View selection with independent physical writes.
  * @returns the store handle.
  */
-export function createConversationStore(): EngineStoreHandle<ConversationStoreState, ConversationActions> {
+export function createConversationStore(shellOwnsDraft = false): EngineStoreHandle<ConversationStoreState, ConversationActions> {
   const handle = defineStore({
     init: (): ConversationStoreState => ({ draft: '', view: null, viewRequest: null }),
     actions: {
@@ -69,6 +202,8 @@ export function createConversationStore(): EngineStoreHandle<ConversationStoreSt
       const legacy = readRecord(draftKey)
       const parsed = parseStoredDraft(legacy?.draft)
       const instance = handle.create(scopeKey)
+      const mirror = shellOwnsDraft && scopeKey !== undefined && browserDraftOwnerEnabled()
+      const owner = scopeKey === undefined || mirror ? undefined : createDraftOwner(scopeKey)
       instance.store.set({ draft: parsed === undefined ? '' : typeof legacy?.draft === 'string' ? legacy.draft : parsed,
         ...viewState(readRecord(viewKey) ?? legacy) })
       const persistView = (): void => {
@@ -80,6 +215,8 @@ export function createConversationStore(): EngineStoreHandle<ConversationStoreSt
         actions: {
           setDraft: (text) => {
             instance.actions.setDraft(text)
+            if (mirror) return
+            if (owner !== undefined) { void owner.write(text); return }
             writeRecord(draftKey, { ...viewState(readRecord(draftKey)), draft: instance.getSnapshot().draft })
           },
           setView: (view) => { instance.actions.setView(view); persistView() },

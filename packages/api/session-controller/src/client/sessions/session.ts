@@ -164,6 +164,7 @@ export class Session implements SessionFace {
     accepted: boolean
     acknowledged: boolean
     readonly onAccept?: BeginSubmissionInput['onAccept']
+    readonly draftGeneration?: string | undefined
     readonly onRetire?: ((retirement: PendingSubmissionRetirement) => void) | undefined
     retiring: boolean
   }>()
@@ -258,7 +259,8 @@ export class Session implements SessionFace {
       attachments: input.attachments,
     }]
     this.submissionSettlements.set(requestId, {
-      placement, accepted: false, acknowledged: false, onAccept: input.onAccept, onRetire: input.onRetire, retiring: false,
+      placement, accepted: false, acknowledged: false, onAccept: input.onAccept, onRetire: input.onRetire,
+      draftGeneration: input.draftGeneration, retiring: false,
     })
     return { requestId, abandon: () => { this.retireFailedSubmission(requestId) } }
   }
@@ -301,7 +303,7 @@ export class Session implements SessionFace {
           sessionId: this.sessionId, requestId: wireRequestId, mode,
           content: content.map(part => ({ ...part })), clientTimeZone: resolvedClientTimeZone(), durability: 'required',
         }
-        intent = await createPromptIntent(wireRequest)
+        intent = await createPromptIntent(wireRequest, settlement?.draftGeneration)
         const previous = await claimPromptIntent(this.sessionId, intent)
         if (previous !== undefined) return block('Previous prompt is unresolved; reconcile the original before sending again')
       } catch { return block('Cannot confirm pending prompt storage; no prompt was sent') }
@@ -349,7 +351,8 @@ export class Session implements SessionFace {
       result = routed.ok ? { ok: true, value: { accepted: true } } : routed
     }
     if (!result.ok) {
-      const unknown = result.error.code === 'session/request-unknown' || result.error.code === 'gateway/internal'
+      const unknown = result.error.code === 'session/request-unknown' || result.error.code === 'session/request-conflict'
+        || result.error.code === 'gateway/internal'
         || result.error.code === 'gateway/cancelled'
       if (unknown) this.unresolvedPrompt ??= wireRequestId
       if (intent !== undefined && !unknown) {

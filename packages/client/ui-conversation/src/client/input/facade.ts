@@ -32,6 +32,7 @@ import { SubmitMachine } from './machine.ts'
 import { resolveDraftInput, snapshotDraft } from '../draft.ts'
 import { DraftEditorRuntime } from './editor/runtime.ts'
 import type { EditorProjection } from './editor/projection.ts'
+import type { DraftOwner } from '../stores.ts'
 
 /** Popup face the shell needs (dismissal only; typed structurally to avoid a value import). */
 export interface PopupDismissFace {
@@ -46,6 +47,8 @@ export interface PopupDismissFace {
 export interface SessionInputDeps {
   /** Session-scope ctx handed to claim.submit transactions. */
   actx: Context
+  draftOwner?: DraftOwner | undefined
+  draftConflictNotice?: () => string
   /** Snapshot the Session facts before asynchronous command arbitration. */
   submissionState?: () => MessageSubmissionState
   /** Notify one ordinary message attempt before reference serialization. */
@@ -74,7 +77,8 @@ export interface SessionInputDeps {
     attachmentIds: readonly DraftAttachmentId[],
     mode: InputSubmitMode,
     signal: AbortSignal,
-    accept: () => void,
+    accept: () => boolean | void | Promise<boolean>,
+    draftGeneration?: string,
   ): Promise<SubmitOutcome>
   /** Read the Session facts whose removal and subagent mode gate quote and reference insertion; absent permits both. */
   session?: (() => Pick<SessionSnapshot, 'removed' | 'subagent'>) | undefined
@@ -487,6 +491,7 @@ export class SessionInputShell implements SessionInput {
     }
     this.dispatchRun({
       type: 'enter',
+      draftRev: this.rev,
       ...allowEmpty ? { allowEmpty: true } : {},
       mode,
       draft: this.projection.clipboardText,
@@ -839,7 +844,16 @@ export class SessionInputShell implements SessionInput {
         this.settleSink(attempt, Promise.resolve({ kind: 'success' }))
         return
       }
-      this.settleSink(attempt, this.deps.defaultSink(text, attachmentIds, mode, attempt.signal, () => { this.acceptSink(attempt) }))
+      const owner = this.deps.draftOwner
+      const dispatch = (settle?: () => Promise<boolean>, generation?: string): Promise<SubmitOutcome> =>
+        this.deps.defaultSink(text, attachmentIds, mode, attempt.signal,
+          () => settle === undefined ? this.acceptSink(attempt) : this.acceptOwnedSink(attempt, settle),
+          ...(generation === undefined ? [] : [generation]))
+      this.settleSink(attempt, owner === undefined
+        ? dispatch()
+        : owner.admit(attempt.signal, this.draftConflictNotice(), (settle, generation) =>
+          this.rev !== attempt.draftRev || this.dead(attempt)
+            ? Promise.resolve({ kind: 'error', text: this.draftConflictNotice() }) : dispatch(settle, generation)))
     }
     if (!(prompt instanceof Promise)) { send(prompt); return }
     void prompt.then(send, (error: unknown) => { this.failSink(attempt, error) })
@@ -867,12 +881,31 @@ export class SessionInputShell implements SessionInput {
   }
 
   /** Settle the message being sent as accepted when the sink learns the Host's acceptance before its outcome. */
-  private acceptSink(attempt: SubmitAttempt): void {
-    if (this.dead(attempt) || this.core.sendingAttempt !== attempt) return
+  private acceptSink(attempt: SubmitAttempt): boolean {
+    if (this.dead(attempt) || this.core.sendingAttempt !== attempt) return false
+    if (this.rev !== attempt.draftRev) {
+      this.dispatchRun({ type: 'sink-settled', attempt, ok: false, message: this.draftConflictNotice() })
+      return false
+    }
     this.applySinkOutcome(attempt, { kind: 'success' })
+    return true
+  }
+
+  private async acceptOwnedSink(attempt: SubmitAttempt, settle: () => Promise<boolean>): Promise<boolean> {
+    const confirmed = await settle()
+    if (!this.dead(attempt) && this.core.sendingAttempt === attempt) {
+      if (confirmed && this.rev === attempt.draftRev) this.applySinkOutcome(attempt, { kind: 'success' })
+      else {
+        const sent = new Set(attempt.attachmentIds)
+        this.attachmentIds = this.attachmentIds.filter(id => !sent.has(id))
+        this.dispatchRun({ type: 'sink-settled', attempt, ok: false, message: this.draftConflictNotice() })
+      }
+    }
+    return confirmed
   }
 
   private applySinkOutcome(attempt: SubmitAttempt, outcome: SubmitOutcome): void {
+    if (this.core.sendingAttempt !== attempt) return
     const accepted = outcome.kind === 'success'
     if (accepted && attempt.attachmentIds.length > 0) {
       const sent = new Set(attempt.attachmentIds)
@@ -974,7 +1007,15 @@ export class SessionInputShell implements SessionInput {
     const draft = this.draftSnapshot
     if (draft !== this.lastPublishedDraft) {
       this.lastPublishedDraft = draft
+      const rev = this.rev
+      void this.deps.draftOwner?.write(draft).then((saved) => {
+        if (!saved && !this.disposed && this.rev === rev) this.notify('error', this.draftConflictNotice())
+      })
       this.persistDraft?.(draft)
     }
+  }
+
+  private draftConflictNotice(): string {
+    return this.deps.draftConflictNotice?.() ?? 'Draft changed in another editor or could not be saved. Copy unsaved edits before reopening.'
   }
 }
