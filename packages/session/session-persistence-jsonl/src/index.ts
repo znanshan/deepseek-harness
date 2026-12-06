@@ -500,6 +500,8 @@ export class JsonlSessionPersistence extends SessionPersistence {
    */
   async open(id: SessionId, access: SessionAccess, options?: SessionPersistenceOpenOptions): Promise<SessionHandle> {
     options?.signal?.throwIfAborted()
+    const expected = options?.expectedCurrentRevision
+    if (expected !== undefined && access !== 'write') throw new Error('current revision guard requires write access')
     await this.ensureRootEncoding()
     options?.signal?.throwIfAborted()
     if (access === 'read') await this.tracker.closeCompletion(id)
@@ -541,8 +543,19 @@ export class JsonlSessionPersistence extends SessionPersistence {
       const resolved = await this.findLog(id, options?.signal)
       if (resolved === undefined) throw new SessionPersistenceNotFoundError(id)
       lease = await this.acquireLease(id, undefined, dirname(resolved.currentPath))
+      if (expected !== undefined) {
+        const selected = await this.findLog(id, options?.signal)
+        if (selected === undefined || selected.sourceVersion !== SESSION_FORMAT_VERSION
+          || selected.sourcePath !== resolved.sourcePath
+          || fileRevision(await stat(selected.sourcePath, { bigint: true })) !== expected) {
+          throw new Error('Session current revision is unavailable')
+        }
+      }
       const prepared = await this.requireStoredLog(id, options?.signal)
       options?.signal?.throwIfAborted()
+      if (expected !== undefined && (prepared.status !== 'current' || prepared.revision !== expected)) {
+        throw new Error('Session current revision is unavailable')
+      }
       let stored: CurrentStoredLog
       if (prepared.status === 'prepared') {
         stored = await this.publishStoredMigration(id, prepared)

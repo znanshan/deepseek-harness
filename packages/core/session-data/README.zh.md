@@ -37,6 +37,8 @@ import type { ReadonlySessionData, SessionData, SessionStateDefinition } from '@
 
 `ctx.sessionData.create(id, meta?, options?)` 从 id 与 metadata 构建并校验新 Session 的头部与 seed；`create(header, options?)` 接受完整头部，返回尚未构建任何 Session 的可写 `SessionData`。`ctx.sessionData.open(id, { mode: 'write' })` 对以写入方式恢复的已存储 Session 返回可写数据；`open(id, { mode: 'read' })` 返回 `ReadonlySessionData` 快照，其 `persistedEventCount` 只统计已存储事件。
 
+写打开可选可信同步 `admitResume(session)` 门禁。提供方必须取得精确当前格式 writer，准备分离的配平 Session，且只有字面 `true` 才能追加恢复事件；失败释放所有权，不迁移、不发布。详见 [persisted 提供方](../../session/session-data-persisted/README.zh.md#use-this-package)。
+
 ### 只读数据与可写数据
 
 `ReadonlySessionData` 暴露 `header`、`inheritedEventCount`、`seq`、`isEmpty`、可选的 `persistedEventCount`、`readEvents(from?, to?)`、`eventAt(seq)`、`snapshotEvents(from?, to?)`、`evaluateState(definition)` 与 `fork(childId, options)`。`eventAt` 与 `snapshotEvents` 是同步过渡读法，新代码使用 `readEvents`。`SessionData` 增加 `append(events)`、`flush()`、`close()` 与 `readonlyView()`，并持有写句柄直到 `close()`；只读实例以 `HarnessError` 错误码 `SESSION_DATA_READONLY` 拒绝 `append`。可写实例从 `readonlyView()` 返回一个缓存的转发只读视图，只读实例返回自身，数据关闭后视图仍可读取；经模块增强的 `Session.readonlyView()` 返回同一个视图。

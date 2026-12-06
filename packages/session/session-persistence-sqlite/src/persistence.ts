@@ -201,8 +201,14 @@ export class SqliteSessionPersistence extends SessionPersistence {
 
   async open(id: SessionId, access: SessionAccess, options?: SessionPersistenceOpenOptions) {
     options?.signal?.throwIfAborted()
+    const expected = options?.expectedCurrentRevision
+    if (expected !== undefined && access !== 'write') throw new Error('current revision guard requires write access')
     await this.start()
-    return await this.selected(id) ? this.sqlite.open(id, access, options?.signal) : this.migration.open(id, access, options)
+    const selected = await this.selected(id, options?.signal)
+    if (expected !== undefined && (selected?.formatStatus !== 'current' || selected.revision !== expected)) {
+      throw new Error('Session current revision is unavailable')
+    }
+    return selected ? this.sqlite.open(id, access, options?.signal, undefined, expected) : this.migration.open(id, access, options)
   }
 
   async stat(id: SessionId, options?: SessionPersistenceStatOptions) {

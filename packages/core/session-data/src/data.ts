@@ -6,7 +6,7 @@
 
 import { Context, Service } from '@deepseek-ai/cordis'
 import { buildForkSeed, buildSessionHeader, SessionForkError, SessionLogOffset } from '@deepseek-ai/dsh-session'
-import type { SessionEvent, SessionHeader, SessionHeaderMeta, SessionId, SessionSeq } from '@deepseek-ai/dsh-session'
+import type { Session, SessionEvent, SessionHeader, SessionHeaderMeta, SessionId, SessionSeq } from '@deepseek-ai/dsh-session'
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
@@ -234,6 +234,12 @@ export interface SessionDataWriteOptions {
   readonly mode: 'write'
   /** Cancellation forwarded to storage open, read, and repair write. */
   readonly signal?: AbortSignal
+  /**
+   * Guarded recovery: synchronously admit a detached, balanced Session
+   * under the exact current-format writer claim before appending repairs.
+   * No legacy migration or import. Do not mutate or retain the observation.
+   */
+  readonly admitResume?: (session: Session) => boolean
 }
 
 /** Options for opening stored Session data for reading. */

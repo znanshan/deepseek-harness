@@ -824,7 +824,10 @@ export class AgentLoop extends Service implements AgentFactory {
           // Taking write ownership FIRST excludes a concurrent resume of the
           // same id (in this process, a live agent's handle holds the claim).
           data = await raceAbortCall(
-            () => this.runtime.ctx.sessionData.open(id, { mode: 'write', signal: fused }),
+            () => this.runtime.ctx.sessionData.open(id, {
+              mode: 'write', signal: fused,
+              ...options.admitResume === undefined ? {} : { admitResume: options.admitResume },
+            }),
             fused,
             id,
             (abandoned) => { void abandoned.close() },

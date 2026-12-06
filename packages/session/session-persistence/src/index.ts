@@ -117,6 +117,12 @@ export interface SessionInspection extends SessionStorageMetadata {
 export interface SessionPersistenceOpenOptions {
   /** Optional cancellation observed before backend work starts. */
   readonly signal?: AbortSignal
+  /**
+   * Write-only guard: acquire ownership of this exact current-format revision,
+   * without format migration or backend import. Check the actual loaded
+   * generation under the writer claim before changing durable log content.
+   */
+  readonly expectedCurrentRevision?: SessionPersistenceRevision
 }
 
 /** Options for {@link SessionPersistence.stat}. */

@@ -144,6 +144,12 @@ export interface ResumeAgentOptions {
   /** Optional creation-only cancellation signal for persistence load/setup; detached before return. */
   readonly signal?: AbortSignal
   /**
+   * Trusted synchronous admission of the detached, balanced recovery cut
+   * under the exact current-format writer claim, before repair append or
+   * publication. Only literal true admits; do not mutate or retain the Session.
+   */
+  readonly admitResume?: (session: Session) => boolean
+  /**
    * Resume-time composition of the agent's fresh scoped world. Persistence is
    * loaded first; the factory then enters and announces the reconstructed Session and awaits
    * setup in the fresh `agentCtx` before registering the Agent. The callback has the

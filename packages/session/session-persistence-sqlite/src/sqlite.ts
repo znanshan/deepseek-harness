@@ -948,11 +948,13 @@ export class SqliteStore {
    * @returns handle over the original stored identity.
    */
   async open(id: SessionId, access: SessionAccess, signal?: AbortSignal,
-    ownership?: { release(): Promise<void> }): Promise<SqliteSessionHandle> {
+    ownership?: { release(): Promise<void> }, expected?: SessionPersistenceRevision): Promise<SqliteSessionHandle> {
     this.check(); signal?.throwIfAborted()
+    if (expected !== undefined && access !== 'write') throw new Error('current revision guard requires write access')
     if (access === 'read') await this.writers.get(id)?.closeCompletion
     this.check(); signal?.throwIfAborted()
     const pending = this.pendingCreates.get(id)
+    if (expected !== undefined && pending !== undefined) throw new Error('Session current revision is unavailable')
     if (pending !== undefined) return this.admit(pending.header, access, pending.inheritedCount)
     if (!await this.exists()) throw new SessionPersistenceNotFoundError(id)
     const db = await this.database()
@@ -961,10 +963,18 @@ export class SqliteStore {
     if (row === undefined) throw new SessionPersistenceNotFoundError(id)
     const header = this.parseHeader(id, row.header)
     if (header.id !== id) throw new HarnessError('SQLite Session identity mismatch', 'SESSION_STORAGE_CORRUPT')
+    const requireRevision = (): void => {
+      if (expected === undefined) return
+      const actual = this.row(db, id)
+      if (actual === undefined || this.snapshot(id, actual, this.parseHeader(id, actual.header)).revision !== expected) {
+        throw new Error('Session current revision is unavailable')
+      }
+    }
     let retriedLease = false
     for (;;) {
       this.check(); signal?.throwIfAborted()
       if (access === 'write' && this.writers.has(id)) throw new SessionAlreadyOwnedError(id)
+      requireRevision()
       const primed = await this.ensureWarm(db, header, row, signal)
       let handle: SqliteSessionHandle
       try {
@@ -977,6 +987,7 @@ export class SqliteStore {
       }
       try {
         signal?.throwIfAborted()
+        requireRevision()
         if (access === 'write' && this.coldRow(db, id) !== undefined) {
           await handle.close()
           continue
@@ -987,6 +998,7 @@ export class SqliteStore {
             ? primed : await this.read(handle.header, 0, Number.MAX_SAFE_INTEGER, signal))
         }
         this.check(); signal?.throwIfAborted()
+        requireRevision()
         return handle
       } catch (error: unknown) {
         try { await handle.close() }

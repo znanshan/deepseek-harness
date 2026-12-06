@@ -85,6 +85,30 @@ describe.each(['none', 'zstd'] as const)('V3 interrupted-turn publication (%s)',
     expect(await identity(f.path)).toEqual(original)
   })
 
+  it('refuses guarded writer acquisition of a historical generation without publishing migration', async () => {
+    const f = await fixture()
+    const ctx = await f.mount()
+    const before = await identity(f.path)
+    const snapshot = (await ctx.sessionPersistence.stat(f.id))!
+    expect(snapshot.formatStatus).toBe('migration-required')
+    const guarded = ctx.sessionPersistence.open(f.id, 'write', { expectedCurrentRevision: snapshot.revision })
+      .then(async (handle) => { await handle.close(); return 'unexpected writer' })
+    await expect(guarded).rejects.toThrow(/current revision/i)
+    expect(await identity(f.path)).toEqual(before)
+    expect((await readdir(dirname(f.path))).filter(name => name !== 'session.lock')).toEqual([
+      compression === 'none' ? 'session.v3.jsonl' : 'session.v3.jsonl.zstd',
+    ])
+    // The denied claim must release ownership; an ordinary trusted writer can migrate.
+    const writer = await ctx.sessionPersistence.open(f.id, 'write')
+    await writer.close()
+    const current = (await ctx.sessionPersistence.stat(f.id))!
+    expect(current.formatStatus).toBe('current')
+    await expect(ctx.sessionPersistence.open(f.id, 'write', { expectedCurrentRevision: snapshot.revision }))
+      .rejects.toThrow(/current revision/i)
+    const exact = await ctx.sessionPersistence.open(f.id, 'write', { expectedCurrentRevision: current.revision })
+    await exact.close()
+  })
+
   it('refuses an unsettled restart without publishing or changing V3', async () => {
     const f = await fixture(true)
     const original = await identity(f.path)

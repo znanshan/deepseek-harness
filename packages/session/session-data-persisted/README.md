@@ -51,6 +51,8 @@ The service has no configuration fields. It does not inject `sessionPersistence`
 
 `open(id, { mode: 'write' })` takes the backend's write handle, reads the complete stored log, and closes an interrupted final turn with synthetic closers. It stores those closers before returning, so the returned data already matches storage. The data owns the handle until `close()`; `close()` is idempotent, and `flush()` and `close()` run in call order, so a failed flush does not block a later close. A read or repair failure releases the handle and rejects with the original error.
 
+With `admitResume`, the provider pins the current revision and obtains the guarded writer before reading. It constructs a detached, balanced Session with the domain's native message projections, requiring literal `true` before storing closers or publishing; the provisional marker exists only in the observation. The trusted callback is synchronous and must not mutate or retain the observation. Missing Store, revision drift, migration/import, cancellation or refusal prevents recovery append.
+
 `open(id, { mode: 'read' })` reads the complete stored log, releases the read handle before returning, and keeps interrupted-turn closers in memory only; a reader never writes to storage. The result is a read-only snapshot (`ReadonlyPersistedSessionData`) whose `persistedEventCount` counts only the stored events and whose `append` rejects with `SESSION_DATA_READONLY`. A stored log that fails Session validation rejects with `SESSION_DATA_CORRUPT`, carrying the validation message and cause.
 
 Both modes reject with `SessionPersistenceNotFoundError` from `dsh-session-persistence` when no backend is mounted or the backend reports the Session absent. Errors raised by the backend pass through unchanged.

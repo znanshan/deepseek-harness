@@ -8,7 +8,7 @@
 import { HarnessError } from '@deepseek-ai/dsh-error'
 import { checkSessionLog, interruptedTurnClosers, SessionLogOffset } from '@deepseek-ai/dsh-session'
 import type { CheckSessionLogResult, SessionHeader, SessionId } from '@deepseek-ai/dsh-session'
-import { appendInheritedSeedMarker, SESSION_DATA_CORRUPT, SessionDataService } from '@deepseek-ai/dsh-session-data'
+import { appendInheritedSeedMarker, ArraySessionData, SESSION_DATA_CORRUPT, SessionDataService } from '@deepseek-ai/dsh-session-data'
 import type {
   ReadonlySessionData, SessionData, SessionDataCreateOptions, SessionDataReadOptions, SessionDataWriteOptions,
 } from '@deepseek-ai/dsh-session-data'
@@ -41,7 +41,7 @@ export class PersistedSessionDataService extends SessionDataService {
   open(id: SessionId, options: SessionDataWriteOptions): Promise<SessionData>
   open(id: SessionId, options: SessionDataReadOptions): Promise<ReadonlySessionData>
   open(id: SessionId, options: SessionDataWriteOptions | SessionDataReadOptions): Promise<ReadonlySessionData> {
-    return options.mode === 'write' ? this.openWrite(id, options.signal) : this.openRead(id, options.signal)
+    return options.mode === 'write' ? this.openWrite(id, options) : this.openRead(id, options.signal)
   }
 
   /** Open a stored Session through the persistence backend mounted in this service's domain; the caller owns the handle. */
@@ -51,8 +51,18 @@ export class PersistedSessionDataService extends SessionDataService {
     return persistence.open(id, access, signal === undefined ? {} : { signal })
   }
 
-  private async openWrite(id: SessionId, signal: AbortSignal | undefined): Promise<SessionData> {
-    const handle = await this.openHandle(id, 'write', signal)
+  private async openWrite(id: SessionId, options: SessionDataWriteOptions): Promise<SessionData> {
+    const { signal, admitResume } = options
+    const persistence = this.ctx.get('sessionPersistence')
+    if (persistence === undefined) throw new SessionPersistenceNotFoundError(id)
+    const snapshot = admitResume === undefined ? undefined
+      : await persistence.stat(id, signal === undefined ? {} : { signal })
+    if (admitResume !== undefined && snapshot?.formatStatus !== 'current') throw new Error('Session resume admission denied')
+    signal?.throwIfAborted()
+    const handle = await persistence.open(id, 'write', {
+      ...signal === undefined ? {} : { signal },
+      ...snapshot === undefined ? {} : { expectedCurrentRevision: snapshot.revision },
+    })
     try {
       // The read, crash repair, and closer write of the agent loop's resume
       // path. Semantic crash repair belongs above storage: persistence returns
@@ -64,6 +74,15 @@ export class PersistedSessionDataService extends SessionDataService {
       const log = checkSessionLog(
         id, structuredClone(handle.header), [...read.events, ...closers], handle.inheritedEventCount, read.eventState,
       )
+      if (admitResume !== undefined) {
+        // The detached observation borrows only frozen events; its provisional
+        // resume marker cannot alter the actual writer-owned event array.
+        const sessions = this.ctx.get('sessions')
+        if (sessions === undefined) throw new Error('Session resume admission denied')
+        const detached = sessions.prepare(new ArraySessionData({ ...log, events: [...log.events] }), { mode: 'restore' })
+        if (admitResume(detached) !== true) throw new Error('Session resume admission denied')
+        signal?.throwIfAborted()
+      }
       if (closers.length > 0) await handle.append(closers)
       return new PersistedSessionData(log, this.ctx, { handle, storedCount: log.events.length })
     } catch (error: unknown) {
