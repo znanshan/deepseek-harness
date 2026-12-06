@@ -20,6 +20,7 @@ import CommandRuntime from '@deepseek-ai/dsh-commands'
 import { createScope } from '@deepseek-ai/dsh-scope'
 import FileUploads from '@deepseek-ai/dsh-client-file-upload'
 import type { FileUploadReceiptId } from '@deepseek-ai/dsh-client-file-upload/types'
+import type { PeerId, Principal, RemoteInvocation } from '@deepseek-ai/dsh-typert-protocol'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import * as JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
 import { mkdtemp, rm } from 'node:fs/promises'
@@ -222,6 +223,57 @@ describe('Session file uploads', () => {
       await writer.close()
       await rm(root, { recursive: true, force: true })
     }
+  })
+
+  it('only admits a scoped upload receipt for its issuing principal', async () => {
+    const { ctx, controller, uploads, agent, followup } = await uploadHarness()
+    const principal: Principal = { kind: 'test-guest', guest: 'uploader' }
+    const other: Principal = { kind: 'test-guest', guest: 'other' }
+    const signal = new AbortController().signal
+    const invocation: RemoteInvocation = {
+      request: { namespace: 'fileUploads', method: 'upload', args: {} },
+      service: 'fileUploads',
+      peer: { id: 'upload-peer' as PeerId, ctx, principal, interactions: 'answer', signal, dispose: async () => {} },
+      signal,
+      uplink: <In>(): AsyncIterable<In> => ({ [Symbol.asyncIterator]: () => ({ next: async () => ({ done: true, value: undefined }) }) }),
+    }
+    const receipt = await ctx.extend({ invocation }).fileUploads.upload(agent, { data: 'AAAA' }, signal)
+    const request = promptRequest([{ type: 'file', receiptId: receipt.receiptId }])
+    const ownerReceipt = await uploads.upload(agent, { data: 'AQID' }, signal)
+    const handler = vi.fn(() => ({ kind: 'success' as const }))
+    ctx.commands.register({ name: 'inspect-fixture', description: 'Inspect fixture', input: { hint: 'fixture', attachments: true }, handler })
+    const execute = (who: Principal, receiptId: FileUploadReceiptId) =>
+      ctx.extend({ invocation: { ...invocation, service: 'commands',
+        request: { namespace: 'commands', method: 'execute', args: {} },
+        peer: { ...invocation.peer, principal: who } } }).commands.execute(
+        agent, '/inspect-fixture', [{ type: 'file', receiptId }], signal)
+    await expect(execute(other, ownerReceipt.receiptId)).resolves.toMatchObject({ result: { kind: 'error' } })
+    await expect(execute(other, receipt.receiptId)).resolves.toMatchObject({ result: { kind: 'error' } })
+    expect(handler).not.toHaveBeenCalled()
+    await expect(execute(principal, receipt.receiptId)).resolves.toMatchObject({ result: { kind: 'success' } })
+    expect(handler).toHaveBeenCalledOnce()
+    expect(uploads.resolve(agent, receipt.receiptId)).toBeUndefined()
+    expect(uploads.resolve(agent, receipt.receiptId, other)).toBeUndefined()
+    expect(() => uploads.bindPrompt(agent, [receipt.receiptId], 'wrong', other))
+      .toThrow(expect.objectContaining({ code: 'session/attachment-invalid', details: { reason: 'FILE_NOT_STAGED' } }))
+    const before = agent.session.snapshotEvents()
+    for (const source of [USER_SOURCE, { ...USER_SOURCE, principal: other } as MessageSource]) {
+      await expect(controller.prompt(request, source)).rejects.toMatchObject({
+        code: 'session/attachment-invalid', details: { reason: 'FILE_NOT_STAGED' },
+      })
+    }
+    expect(agent.session.snapshotEvents()).toEqual(before)
+    expect(followup).not.toHaveBeenCalled()
+    await expect(controller.prompt(request, { ...USER_SOURCE, principal: { ...principal } } as MessageSource))
+      .resolves.toEqual({ accepted: true })
+    expect(followup).toHaveBeenCalledOnce()
+    agent.session.append('user/message', createUserMessage({
+      content: [{ type: 'text', text: 'unrelated occurrence' }],
+      source: { ...USER_SOURCE, principal: other } as MessageSource,
+    }), { surfaceOp: 'append' })
+    expect(uploads.resolve(agent, receipt.receiptId, principal)).toEqual({ type: 'file', attachment: receipt.file })
+    agent.session.append('user/message', followup.mock.calls[0]![0] as UserMessage, { surfaceOp: 'append' })
+    expect(uploads.resolve(agent, receipt.receiptId, principal)).toBeUndefined()
   })
 
   it.each(['none', 'zstd'] as const)('returns a durable first-insertion receipt only after the exact %s writer barrier', async (compression) => {
@@ -610,6 +662,21 @@ describe('Session file uploads', () => {
     expect(owner.uploads.resolve(owner.agent, receipt.receiptId)).toEqual({ type: 'file', attachment: receipt.file })
     owner.uploads.retirePrompt(owner.agent, 'owner-prompt')
     expect(owner.uploads.resolve(owner.agent, receipt.receiptId)).toBeUndefined()
+  })
+
+  it('does not admit an owner-staged receipt for a different principal in the same Session', async () => {
+    const { controller, uploads, agent, followup } = await uploadHarness()
+    const receipt = await uploads.upload(agent, { data: 'AAAA' }, new AbortController().signal)
+    const request = promptRequest([{ type: 'file', receiptId: receipt.receiptId }])
+    const before = agent.session.snapshotEvents()
+    const guest = { ...USER_SOURCE, principal: { kind: 'test-guest', guest: 'different-principal' } } as MessageSource
+    await expect(controller.prompt(request, guest)).rejects.toMatchObject({
+      code: 'session/attachment-invalid', details: { reason: 'FILE_NOT_STAGED' },
+    })
+    expect(agent.session.snapshotEvents()).toEqual(before)
+    expect(followup).not.toHaveBeenCalled()
+    await expect(controller.prompt(request, USER_SOURCE)).resolves.toEqual({ accepted: true })
+    expect(followup).toHaveBeenCalledOnce()
   })
 
   it('retires accepted receipts after their rpcId becomes observable', async () => {

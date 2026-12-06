@@ -13,7 +13,8 @@ import { NamedEntries, ScopedLayers } from '@deepseek-ai/dsh-scope'
 import type { ScopeKey, ScopeLayer } from '@deepseek-ai/dsh-scope'
 import { SessionSeq } from '@deepseek-ai/dsh-session'
 import type { Session, SessionEvent, SessionEventMap } from '@deepseek-ai/dsh-session'
-import { TypertRemoteService, Remote } from '@deepseek-ai/dsh-typert-protocol'
+import { principalOf, TypertRemoteService, Remote } from '@deepseek-ai/dsh-typert-protocol'
+import type { Principal } from '@deepseek-ai/dsh-typert-protocol'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import type { CommandDefinitionId, CommandId } from './brand.ts'
 import type {
@@ -34,8 +35,8 @@ const COMMAND_NAME = /^[a-z][a-z0-9_-]*$/u
 /** Shared frozen attachments value for attachment-free invocations. */
 const NO_ATTACHMENTS: readonly (ImageBlock | FileBlock)[] = Object.freeze([])
 
-/** Host resolver for Session-scoped staged file-upload receipts. */
-export type CommandFileReceiptResolver = (agent: Agent, receiptId: string) => FileAttachmentRef | undefined
+/** Host resolver for staged file-upload receipts scoped to a Session and issuing principal. */
+export type CommandFileReceiptResolver = (agent: Agent, receiptId: string, principal?: Principal) => FileAttachmentRef | undefined
 
 /** Invocation passed to one registered command handler. */
 export interface CommandInvocation {
@@ -399,7 +400,7 @@ export class CommandRuntime extends TypertRemoteService {
         attachments = await admitCommandAttachments(
           store,
           submittedAttachments,
-          receiptId => this.fileReceipts.resolver?.(agent, receiptId),
+          receiptId => this.fileReceipts.resolver?.(agent, receiptId, principalOf(this.ctx.invocation)),
         )
       } catch (error: unknown) {
         if (error instanceof AttachmentError) {

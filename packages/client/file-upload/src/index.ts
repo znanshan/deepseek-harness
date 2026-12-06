@@ -1,13 +1,15 @@
 /** Host file-upload service: streamed intake and Session-owned staged receipts. */
 
 import { randomUUID } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
 import type {} from '@deepseek-ai/dsh-client-connection'
 import type { CommandFileReceiptResolver } from '@deepseek-ai/dsh-commands'
 import type { Session, SessionEvent, SessionId } from '@deepseek-ai/dsh-session'
-import { Remote, RemoteError, remoteErrorOf, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
+import { principalOf, Remote, RemoteError, remoteErrorOf, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
+import type { Principal } from '@deepseek-ai/dsh-typert-protocol'
 import { handleFileUploadHttp } from './http-route.ts'
 import { FILE_UPLOAD_PATH } from './protocol.ts'
 import type {
@@ -25,6 +27,7 @@ declare module '@deepseek-ai/cordis' {
 
 interface StagedFileUpload {
   readonly attachment: StagedAttachment
+  readonly principal: Principal | undefined
   /** Prompt that accepted this receipt; absent until successful admission. */
   requestId?: string
 }
@@ -68,8 +71,8 @@ export class FileUploads extends TypertRemoteService {
   constructor(ctx: Context) {
     super(ctx, 'fileUploads')
     // Commands accept staged files only; an image receipt is unknown to them.
-    const resolve: CommandFileReceiptResolver = (agent, receiptId) => {
-      const staged = this.resolve(agent, receiptId as FileUploadReceiptId)
+    const resolve: CommandFileReceiptResolver = (agent, receiptId, principal) => {
+      const staged = this.resolve(agent, receiptId as FileUploadReceiptId, principal)
       return staged?.type === 'file' ? staged.attachment : undefined
     }
     ctx.effect(
@@ -112,11 +115,12 @@ export class FileUploads extends TypertRemoteService {
   @Remote('upload')
   async upload(agent: Agent, request: EncodedFileUploadRequest, signal: AbortSignal): Promise<FileUploadValue> {
     signal.throwIfAborted()
+    const principal = structuredClone(principalOf(this.ctx.invocation))
     const file = await this.store(agent, async () => this.ctx.attachments.admitEncodedFile({
       data: request.data,
       ...(request.name === undefined ? {} : { name: request.name }),
     }))
-    return { receiptId: this.stage(agent, { type: 'file', attachment: file }), file }
+    return { receiptId: this.stage(agent, { type: 'file', attachment: file }, principal), file }
   }
 
   /**
@@ -186,13 +190,15 @@ export class FileUploads extends TypertRemoteService {
   }
 
   /**
-   * Resolve one staged receipt for the receiving Agent's exact Session.
+   * Resolve one staged receipt for the receiving Agent's exact Session and issuing principal.
    * @param agent - receiving Agent.
    * @param receiptId - opaque receipt minted for one completed upload.
+   * @param principal - trusted non-owner caller; absent for the owner.
    * @returns the staged file or image, or `undefined` for an unknown or foreign receipt.
    */
-  resolve(agent: Agent, receiptId: FileUploadReceiptId): StagedAttachment | undefined {
-    return this.stagedFiles.get(agent.session)?.get(receiptId)?.attachment
+  resolve(agent: Agent, receiptId: FileUploadReceiptId, principal?: Principal): StagedAttachment | undefined {
+    const upload = this.stagedFiles.get(agent.session)?.get(receiptId)
+    return upload !== undefined && isDeepStrictEqual(upload.principal, principal) ? upload.attachment : undefined
   }
 
   /**
@@ -201,17 +207,19 @@ export class FileUploads extends TypertRemoteService {
    * @param agent - receiving Agent.
    * @param receiptIds - distinct staged receipts referenced by the prompt.
    * @param requestId - prompt identity later observed in queue or history.
+   * @param principal - trusted non-owner caller; absent for the owner.
    * @returns binding kept after commit until queue or history observation retires its receipts.
    */
   bindPrompt(
     agent: Agent,
     receiptIds: readonly FileUploadReceiptId[],
     requestId: string,
+    principal?: Principal,
   ): PromptFileBinding {
     const staged = this.stagedFiles.get(agent.session)
     const bound = receiptIds.map((receiptId) => {
       const upload = staged?.get(receiptId)
-      if (upload === undefined) throw fileNotStaged()
+      if (upload === undefined || !isDeepStrictEqual(upload.principal, principal)) throw fileNotStaged()
       return { upload, previous: upload.requestId }
     })
     for (const { upload } of bound) upload.requestId = requestId
@@ -227,9 +235,10 @@ export class FileUploads extends TypertRemoteService {
    * Retire every receipt accepted by one removed queue occurrence.
    * @param agent - receiving Agent.
    * @param requestId - prompt identity carried by the queue occurrence.
+   * @param principal - trusted principal recorded on the occurrence; absent for the owner.
    */
-  retirePrompt(agent: Agent, requestId: string): void {
-    this.retire(agent.session, requestId)
+  retirePrompt(agent: Agent, requestId: string, principal?: Principal): void {
+    this.retire(agent.session, requestId, principal)
   }
 
   /** Store one upload for an ordinary Agent; storage failures become Remote failures. */
@@ -252,7 +261,7 @@ export class FileUploads extends TypertRemoteService {
   }
 
   /** Stage one stored upload under a new receipt for the Agent's exact Session. */
-  private stage(agent: Agent, attachment: StagedAttachment): FileUploadReceiptId {
+  private stage(agent: Agent, attachment: StagedAttachment, principal?: Principal): FileUploadReceiptId {
     if (this.ctx.agents.get(agent.id) !== agent) {
       throw new RemoteError(
         'session/not-found',
@@ -266,7 +275,7 @@ export class FileUploads extends TypertRemoteService {
       this.stagedFiles.set(agent.session, staged)
     }
     const receiptId = randomUUID() as FileUploadReceiptId
-    staged.set(receiptId, { attachment })
+    staged.set(receiptId, { attachment, principal })
     return receiptId
   }
 
@@ -293,14 +302,15 @@ export class FileUploads extends TypertRemoteService {
   private observeSessionEvent(session: Session, event: SessionEvent): void {
     if (event.type !== 'user/message' || event.data.source.kind !== 'user'
       || !('rpcId' in event.data.source)) return
-    if (typeof event.data.source.rpcId === 'string') this.retire(session, event.data.source.rpcId)
+    if (typeof event.data.source.rpcId === 'string') this.retire(session, event.data.source.rpcId,
+      'principal' in event.data.source ? event.data.source.principal : undefined)
   }
 
-  private retire(session: Session, requestId: string): void {
+  private retire(session: Session, requestId: string, principal: unknown): void {
     const staged = this.stagedFiles.get(session)
     if (staged === undefined) return
     for (const [receiptId, upload] of staged) {
-      if (upload.requestId === requestId) staged.delete(receiptId)
+      if (upload.requestId === requestId && isDeepStrictEqual(upload.principal, principal)) staged.delete(receiptId)
     }
     if (staged.size === 0) this.stagedFiles.delete(session)
   }

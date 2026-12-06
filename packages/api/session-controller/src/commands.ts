@@ -496,9 +496,10 @@ export class SessionCommandController {
       }
       return confirm()
     }
+    const principal = 'principal' in source ? source.principal : undefined
     const admission = resolvePromptFileReceipts(
       request.content,
-      receiptId => this.ctx.fileUploads.resolve(agent, receiptId),
+      receiptId => this.ctx.fileUploads.resolve(agent, receiptId, principal),
     )
     // Encoded images and image upload receipts both make an image prompt.
     const hasImage = admission.content.some(part => part.type === 'image')
@@ -528,7 +529,7 @@ export class SessionCommandController {
             { sessionId: agent.id },
           )
         }
-        using binding = this.ctx.fileUploads.bindPrompt(agent, admission.receiptIds, request.requestId)
+        using binding = this.ctx.fileUploads.bindPrompt(agent, admission.receiptIds, request.requestId, principal)
         checkTarget()
         if (request.mode === 'steer') agent.steer(message)
         else agent.followup(message)
@@ -819,7 +820,7 @@ export class SessionCommandController {
         agent.inbox.remove(request.itemId)
         const source = message.source
         if (source.kind === 'user' && 'rpcId' in source) {
-          this.ctx.fileUploads.retirePrompt(agent, source.rpcId)
+          this.ctx.fileUploads.retirePrompt(agent, source.rpcId, 'principal' in source ? source.principal : undefined)
         }
         break
       }
