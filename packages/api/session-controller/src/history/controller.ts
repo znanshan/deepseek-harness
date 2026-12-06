@@ -35,8 +35,16 @@ export class HistoryController {
    * @param signal - read cancellation.
    * @returns a page at the supplied cut, or the observed log end when omitted.
    */
-  async events(request: SessionPageRequest, signal: AbortSignal): Promise<SessionEventsPage> {
+  async events(
+    request: SessionPageRequest, signal: AbortSignal, admit?: (observation: SessionObservation | undefined) => void,
+  ): Promise<SessionEventsPage> {
     const spec = resolveHistoryRequest(request)
+    if (admit !== undefined) {
+      using observation = await this.qualifiedObservation(addressId(request.address), signal, admit)
+      admit(observation)
+      validateObservationAddress(request.address, observation)
+      return history(observation, spec)
+    }
     try {
       return await this.usingObservation({ sessionId: addressId(request.address), projection: request.address.kind === 'subagent' }, signal, (observation) => {
         validateObservationAddress(request.address, observation)
@@ -54,10 +62,25 @@ export class HistoryController {
    * @param signal - stream cancellation.
    * @returns subscription readiness followed by event frames; readiness does not establish existence.
    */
-  async *observeEvent(request: SessionObserveEventRequest, signal: AbortSignal): AsyncIterable<SessionEventFrame> {
+  async *observeEvent(
+    request: SessionObserveEventRequest, signal: AbortSignal, admit?: (observation: SessionObservation | undefined) => void,
+  ): AsyncIterable<SessionEventFrame> {
+    const id = addressId(request.address)
+    if (admit !== undefined) {
+      using observation = await this.qualifiedObservation(id, signal, admit)
+      admit(observation)
+      validateObservationAddress(request.address, observation)
+    }
     using listener = new EventListener(this.ctx, addressId(request.address), signal)
     yield { type: 'ready' }
-    yield* listener.events()
+    for await (const frame of listener.events()) {
+      if (admit !== undefined) {
+        using observation = await this.qualifiedObservation(id, signal, admit)
+        admit(observation)
+        validateObservationAddress(request.address, observation)
+      }
+      yield frame
+    }
   }
 
   /**
@@ -66,7 +89,14 @@ export class HistoryController {
    * @param signal - read cancellation.
    * @returns exact sequenced values, migration cache hints, or null when absent.
    */
-  async projections(request: SessionProjectionsRequest, signal: AbortSignal): Promise<SessionProjectionsValue> {
+  async projections(
+    request: SessionProjectionsRequest, signal: AbortSignal, admit?: (observation: SessionObservation | undefined) => void,
+  ): Promise<SessionProjectionsValue> {
+    if (admit !== undefined) {
+      using observation = await this.qualifiedObservation(request.sessionId, signal, admit)
+      admit(observation)
+      return { kind: 'sequenced', ...projections(observation) }
+    }
     const { sessionId } = request
     if (sessionId.length === 0) {
       throw new RemoteError('gateway/bad-request', 'sessionId must not be empty', {})
@@ -108,10 +138,22 @@ export class HistoryController {
    * @param signal - stream cancellation.
    * @returns readiness followed by one change frame per committed event, listing every key it changed.
    */
-  async *observeProjections(request: SessionProjectionsRequest, signal: AbortSignal): AsyncIterable<SessionProjectionFrame> {
+  async *observeProjections(
+    request: SessionProjectionsRequest, signal: AbortSignal, admit?: (observation: SessionObservation | undefined) => void,
+  ): AsyncIterable<SessionProjectionFrame> {
+    if (admit !== undefined) {
+      using observation = await this.qualifiedObservation(request.sessionId, signal, admit)
+      admit(observation)
+    }
     using listener = new ProjectionListener(this.ctx, request.sessionId, signal)
     yield { type: 'ready' }
-    yield* listener.changes()
+    for await (const frame of listener.changes()) {
+      if (admit !== undefined) {
+        using observation = await this.qualifiedObservation(request.sessionId, signal, admit)
+        admit(observation)
+      }
+      yield frame
+    }
   }
 
   /**
@@ -125,8 +167,9 @@ export class HistoryController {
    */
   async assistantOutput(
     sessionId: SessionId, afterSeq: number, throughSeq: number, maxMessages: number, signal: AbortSignal,
+    admit?: (observation: SessionObservation | undefined) => void,
   ): Promise<SessionWaitOutput> {
-    return this.usingObservation({ sessionId, projection: false }, signal, (observation) => {
+    const output = (observation: SessionObservation): SessionWaitOutput => {
       if (throughSeq > observation.cursor) {
         throw new RemoteError('gateway/internal', 'Session history no longer covers the wait cursor', {})
       }
@@ -139,7 +182,32 @@ export class HistoryController {
         records.push(entryFor(event))
       }
       return { records, truncated: false }
-    })
+    }
+    if (admit !== undefined) {
+      using observation = await this.qualifiedObservation(sessionId, signal, admit)
+      signal.throwIfAborted()
+      admit(observation)
+      return output(observation)
+    }
+    return this.usingObservation({ sessionId, projection: false }, signal, output)
+  }
+
+  /** Obtain the actual projected cut, without exposing migration hints or missing identities. */
+  async qualifiedObservation(
+    sessionId: SessionId, signal: AbortSignal, admit: (observation: SessionObservation | undefined) => void,
+  ): Promise<SessionObservation> {
+    try {
+      if (this.ctx.sessions.get(sessionId) === undefined) {
+        const stored = await this.ctx.get('sessionPersistence')?.stat(sessionId, { signal })
+        if (stored?.formatStatus === 'migration-required' && this.ctx.sessions.get(sessionId) === undefined) {
+          throw new Error('qualified read requires an exact current-format observation')
+        }
+      }
+      return await this.usingObservation({ sessionId, projection: true }, signal)
+    } catch (error) {
+      if (!signal.aborted) admit(undefined)
+      throw error
+    }
   }
 
   /**

@@ -805,7 +805,21 @@ export class TypertGatewayService extends Service implements TypertGateway {
           })
         }
       }
-      admit()
+      if (resources === undefined) admit()
+      else {
+        const decision = await this.ctx.remoteAccess.admitCall({
+          principal: request.peer.principal,
+          action: `${descriptor.namespace}/${descriptor.method}`,
+          resources,
+          args: validated,
+        }, methodSignal(request, control, descriptor.mode === 'stream'))
+        if (decision.kind === 'deny') {
+          throw new RemoteError('remote-access/denied', `remote access: ${endpoint}: access denied (${decision.reason})`, {
+            action: endpoint, reason: decision.reason,
+          })
+        }
+      }
+      assertPeerLive(request.peer, endpoint)
     }
     const receiverContext = await this.resolveReceiverContext(descriptor, validated, endpoint)
     const receiver: unknown = receiverContext.get(descriptor.service)

@@ -199,6 +199,53 @@ describe('RemoteAccessService registrations', () => {
   })
 })
 
+describe('RemoteAccessService concrete call qualification', () => {
+  it.each(['revoke', 'replace', 'abort'] as const)('refuses an asynchronous qualification crossing %s', async (mode) => {
+    const { ctx, access } = await setup()
+    let held: readonly RemoteAccessBinding[] = [{ role: READER, resource: GLOBAL }]
+    const started = Promise.withResolvers<undefined>()
+    const finish = Promise.withResolvers<undefined>()
+    const remove = access.registerPolicy('test-guest', {
+      bindings: () => held,
+      qualifyCall: async () => {
+        started.resolve(undefined)
+        await finish.promise
+        return { kind: 'allow' }
+      },
+    })
+    const abort = new AbortController()
+    const pending = ctx.typertGateway.invoke({ peer: new Peer(ctx, { principal: GUEST }), namespace: 'notes', method: 'read', args: {}, signal: abort.signal })
+    try {
+      expect(await Promise.race([started.promise.then(() => 'started'), pending.then(() => 'returned', () => 'rejected')])).toBe('started')
+      const rejected = expect(pending).rejects.toBeDefined()
+      if (mode === 'revoke') held = []
+      else if (mode === 'replace') {
+        remove()
+        access.registerPolicy('test-guest', { bindings: () => held })
+      } else abort.abort()
+      finish.resolve(undefined)
+      await rejected
+    } finally {
+      finish.resolve(undefined)
+      await pending.catch(() => {})
+    }
+  })
+
+  it.each(['throw', 'invalid', 'deny'] as const)('fails closed when a call qualifier returns %s', async (mode) => {
+    const { ctx, access } = await setup()
+    const qualifyCall = vi.fn(async () => {
+      if (mode === 'throw') throw new Error('private diagnostic')
+      if (mode === 'invalid') return undefined as never
+      return { kind: 'deny' as const, reason: 'no-allow' }
+    })
+    access.registerPolicy('test-guest', { bindings: () => [{ role: READER, resource: GLOBAL }], qualifyCall })
+    await expect(call(ctx, GUEST, 'read')).rejects.toMatchObject({ code: 'remote-access/denied',
+      details: { reason: mode === 'deny' ? 'no-allow' : 'policy-failed' } })
+    await expect(call(ctx, OWNER, 'read')).resolves.toBe('read')
+    expect(qualifyCall).toHaveBeenCalledTimes(1)
+  })
+})
+
 describe('RemoteAccessService.decide', () => {
   it('allows the owner without any policy and refuses a kind without a policy', async () => {
     const { ctx, access } = await setup()

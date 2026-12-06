@@ -83,8 +83,8 @@ export interface RemoteAccessRequest<P extends Principal> {
 }
 
 /**
- * Business rules for one non-owner principal kind. Every member answers
- * synchronously from state the business package holds in memory.
+ * Business rules for one non-owner principal kind. Bindings and explanations
+ * are synchronous; concrete calls may require additional observation.
  */
 export interface RemoteAccessPolicy<P extends Principal> {
   /**
@@ -94,6 +94,10 @@ export interface RemoteAccessPolicy<P extends Principal> {
    * @returns every binding the principal holds now.
    */
   bindings(principal: P): readonly RemoteAccessBinding[]
+  /** Additional call qualification before Gateway lookup; cannot grant an unbound action. */
+  qualifyCall?(request: RemoteAccessRequest<P>, signal: AbortSignal): Promise<RemoteAccessDecision>
+  /** Additional synchronous qualification of the actual effect at its native owner. */
+  qualifyObserved?(request: RemoteAccessRequest<P>, effect: unknown): RemoteAccessDecision
   /**
    * Name the reason for a request no binding allows; called only after the
    * decision is already a deny, so it never changes the decision.

@@ -109,6 +109,145 @@ function message(text: string) {
 }
 
 describe('Session Controller access', () => {
+  it('requires both call qualification and the actual projected read cut', async () => {
+    const { ctx, shared, hidden } = await harness()
+    await ctx.plugin(TypertGatewayService)
+    shared.session.append('user/message', message('public-cut'), { surfaceOp: 'append' })
+    hidden.session.append('user/message', message('private-cut'), { surfaceOp: 'append' })
+    let preflight = true
+    let observed = true
+    const missing = brandString<SessionId>('missing-cut')
+    ctx.remoteAccess.registerPolicy('test-guest', {
+      bindings: () => [SHARED, PRIVATE, missing].map(id => ({
+        role: { name: 'test:cut', resource: 'session', actions: ['session/page', 'session/events', 'session/projections'] },
+        resource: { kind: 'session', id },
+      })),
+      qualifyCall: async () => preflight ? { kind: 'allow' } : { kind: 'deny', reason: 'no-allow' },
+      qualifyObserved: (request, effect) => {
+        const cut = effect as { kind: string; observation: import('@deepseek-ai/dsh-session-query').SessionObservation }
+        const kind = request.action === 'session/projections' ? 'session-projection-read' : 'session-history-page'
+        return observed && cut.kind === kind && cut.observation.header.id === SHARED && cut.observation.projections !== undefined
+          ? { kind: 'allow' } : { kind: 'deny', reason: 'no-allow' }
+      },
+    })
+    const read = (method: string, id: SessionId) => guestCall(ctx, method, { request: method === 'projections'
+      ? { sessionId: id } : { address: { kind: 'session', sessionId: id } } })
+    for (const method of ['page', 'events', 'projections']) {
+      preflight = false
+      await expect(read(method, SHARED)).rejects.toMatchObject({ code: 'remote-access/denied' })
+      preflight = true
+      await expect(read(method, PRIVATE)).rejects.toMatchObject({ code: 'remote-access/denied' })
+      await expect(read(method, missing)).rejects.toMatchObject({ code: 'remote-access/denied' })
+      observed = false
+      await expect(read(method, SHARED)).rejects.toMatchObject({ code: 'remote-access/denied' })
+      observed = true
+      const result = await read(method, SHARED)
+      if (method === 'projections') expect(result).toMatchObject({ kind: 'sequenced' })
+      else expect(JSON.stringify(result)).toContain('public-cut')
+    }
+  })
+
+  it('qualifies every passive state sample and the independent final wait output', async () => {
+    const { ctx, shared } = await harness()
+    await ctx.plugin(TypertGatewayService)
+    let allowState = false
+    let allowOutput = false
+    const seen: string[] = []
+    ctx.remoteAccess.registerPolicy('test-guest', {
+      bindings: () => [{
+        role: { name: 'test:wait', resource: 'session', actions: ['session/wait', 'session/observeState'] },
+        resource: { kind: 'session', id: SHARED },
+      }],
+      qualifyCall: async () => ({ kind: 'allow' }),
+      qualifyObserved: (_request, effect) => {
+        const cut = effect as { kind: string; observation: import('@deepseek-ai/dsh-session-query').SessionObservation }
+        seen.push(cut.kind)
+        return cut.observation.header.id === SHARED && (cut.kind === 'session-state-read' ? allowState : cut.kind === 'session-wait-output' && allowOutput)
+          ? { kind: 'allow' } : { kind: 'deny', reason: 'no-allow' }
+      },
+    })
+    const wait = () => guestCall(ctx, 'wait', { request: { sessionId: SHARED, timeoutMs: 1000 } })
+    await expect(wait()).rejects.toMatchObject({ code: 'remote-access/denied' })
+    allowState = true
+    await expect(wait()).rejects.toMatchObject({ code: 'remote-access/denied' })
+    expect(seen).toContain('session-wait-output')
+    allowOutput = true
+    await expect(wait()).resolves.toMatchObject({ reason: 'idle' })
+    const peer: PeerScope = { id: 'qualified-state-peer' as PeerId, ctx, principal: GUEST, interactions: 'none', signal: new AbortController().signal, dispose: async () => {} }
+    const iterator = (await ctx.typertGateway.stream({ peer, namespace: 'session', method: 'observeState', args: { request: { sessionId: SHARED } } }))[Symbol.asyncIterator]()
+    try {
+      expect((await iterator.next()).value).toMatchObject({ active: true })
+      allowState = false
+      shared.inbox.append('next-turn', message('new private state'))
+      await expect(iterator.next()).rejects.toMatchObject({ code: 'remote-access/denied' })
+    } finally { await iterator.return?.() }
+  })
+
+  it('restricts the actual search provider corpus before searching, including call-qualified items', async () => {
+    const { ctx, shared, hidden } = await harness()
+    await ctx.plugin(TypertGatewayService)
+    shared.session.append('user/message', message('search-token visible'), { surfaceOp: 'append' })
+    hidden.session.append('user/message', message('search-token private'), { surfaceOp: 'append' })
+    const privateGrant = { ...SEARCHES_SHARED, resource: { kind: 'session' as const, id: PRIVATE } }
+    let allowShared = true
+    ctx.remoteAccess.registerPolicy('test-guest', {
+      bindings: () => [SEARCH_CALLS, SEARCHES_SHARED, privateGrant],
+      qualifyCall: async request => request.resources.every(r => r.kind !== 'session' || r.id === SHARED && allowShared)
+        ? { kind: 'allow' } : { kind: 'deny', reason: 'no-allow' },
+    })
+    const provider = vi.spyOn(ctx.sessionQuery, 'searchSessions').mockResolvedValue({ items: [] })
+    const invoke = () => guestCall(ctx, 'search', { request: { query: 'search-token' } })
+    await expect(invoke()).resolves.toEqual({ items: [], hasMore: false })
+    expect(provider).toHaveBeenCalledTimes(1)
+    expect(provider.mock.calls[0]?.[0]).toMatchObject({ sessionFilters: [{ kind: 'id', values: [SHARED] }] })
+    allowShared = false
+    await expect(invoke()).resolves.toEqual({ items: [], hasMore: false })
+    expect(provider).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not treat a concrete call qualifier without an actual-cut qualifier as read admission', async () => {
+    const { ctx } = await harness()
+    await ctx.plugin(TypertGatewayService)
+    ctx.remoteAccess.registerPolicy('test-guest', {
+      bindings: () => [READS_SHARED],
+      qualifyCall: async () => ({ kind: 'allow' }),
+    })
+    await expect(guestCall(ctx, 'projections', { request: { sessionId: SHARED } })).rejects.toMatchObject({ code: 'remote-access/denied' })
+  })
+
+  it('qualifies collection items and passive stream openings independently of the call', async () => {
+    const { ctx, shared, hidden } = await harness()
+    await ctx.plugin(TypertGatewayService)
+    shared.inbox.append('next-turn', message('shared queue'))
+    hidden.inbox.append('next-turn', message('private queue'))
+    const actions = ['session/list', 'session/control', 'session/state', 'session/observeProjections', 'session/observeEvent'] as const
+    ctx.remoteAccess.registerPolicy('test-guest', {
+      bindings: () => [LIST_CALLS, ...[SHARED, PRIVATE].map(id => ({
+        role: { name: 'test:cut', resource: 'session' as const, actions },
+        resource: { kind: 'session' as const, id },
+      }))],
+      qualifyCall: async request => request.resources.length === 1 || request.resources.every(r => r.kind !== 'session' || r.id === SHARED)
+        ? { kind: 'allow' } : { kind: 'deny', reason: 'no-allow' },
+      qualifyObserved: (_request, effect) => {
+        const { observation } = effect as { observation: import('@deepseek-ai/dsh-session-query').SessionObservation }
+        return observation.header.id === SHARED ? { kind: 'allow' } : { kind: 'deny', reason: 'no-allow' }
+      },
+    })
+    expect(await guestCall(ctx, 'list', { _request: {} })).toMatchObject({ items: [{ sessionId: SHARED }] })
+    await expect(guestCall(ctx, 'state', { request: { sessionId: PRIVATE } })).rejects.toMatchObject({ code: 'remote-access/denied' })
+    const peer: PeerScope = { id: 'qualified-stream-peer' as PeerId, ctx, principal: GUEST, interactions: 'none', signal: new AbortController().signal, dispose: async () => {} }
+    for (const method of ['observeProjections', 'observeEvent']) {
+      for (const id of [SHARED, PRIVATE]) {
+        const request = method === 'observeEvent' ? { address: { kind: 'session', sessionId: id } } : { sessionId: id }
+        const iterator = (await ctx.typertGateway.stream({ peer, namespace: 'session', method, args: { request } }))[Symbol.asyncIterator]()
+        try {
+          if (id === PRIVATE) await expect(iterator.next()).rejects.toMatchObject({ code: 'remote-access/denied' })
+          else expect((await iterator.next()).value).toMatchObject({ type: 'ready' })
+        } finally { await iterator.return?.() }
+      }
+    }
+  })
+
   it('owns the Session resource kind and its default resolver', async () => {
     const { ctx } = await harness()
     expect(() => ctx.typert.resources.register('session', { field: 'sessionId' })).toThrow(/already registered/)
@@ -212,10 +351,15 @@ describe('Session Controller access', () => {
       items: [{ sessionId: PRIVATE, snippet: 'private hit' }, { sessionId: SHARED, snippet: 'shared hit' }],
       hasMore: true,
     }
-    vi.spyOn(ApiSessionList.prototype, 'search').mockResolvedValue(hits)
+    vi.spyOn(ApiSessionList.prototype, 'search').mockImplementation(async (_query, _signal, permits) => {
+      if (permits === undefined) return hits
+      const items = []
+      for (const item of hits.items) if (await permits(item.sessionId)) items.push(item)
+      return { items, hasMore: false }
+    })
     await expect(guestCall(ctx, 'search', { request: { query: 'hit' } })).resolves.toEqual({
       items: [{ sessionId: SHARED, snippet: 'shared hit' }],
-      hasMore: true,
+      hasMore: false,
     })
     await expect(as(OWNER, 'search').sessionController.search({ query: 'hit' }, new AbortController().signal)).resolves.toEqual(hits)
   })
