@@ -18,7 +18,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import { mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit'
 import TypertGatewayService from '@deepseek-ai/dsh-api-gateway'
 import type { RemoteAccessBinding, RemoteAccessRole } from '@deepseek-ai/dsh-api-remote-access'
-import { createUserMessage } from '@deepseek-ai/dsh-llm'
+import { createUserMessage, LlmAdapter } from '@deepseek-ai/dsh-llm'
 import { buildSessionHeader, SessionSeq, type SessionId } from '@deepseek-ai/dsh-session'
 import { remoteMethods, type PeerId, type PeerScope, type Principal, type RemoteInvocation } from '@deepseek-ai/dsh-typert-protocol'
 import TypertRegistry from '@deepseek-ai/dsh-typert-registry'
@@ -113,6 +113,152 @@ function message(text: string) {
 }
 
 describe('Session Controller access', () => {
+  it('does not use a Session model grant to mutate the installation default', async () => {
+    const { ctx, shared } = await harness()
+    await ctx.plugin(TypertGatewayService)
+    class FixtureAdapter extends LlmAdapter {
+      override async listModels() { return [{ provider: 'qualified-model', id: 'one', name: 'One' }] }
+      override async resolveModel(provider: string, model: string) { return { provider, id: model, name: model } }
+      override async *stream() { /* no model invocation */ }
+    }
+    ctx.llm.registerAdapter(['qualified-model'], new FixtureAdapter())
+    const selection = { provider: 'qualified-model', model: 'one' }
+    const save = vi.spyOn(ctx.agentDefaultModel, 'saveSelection')
+    let global = false
+    let defaultEffect = false
+    let liveEffect = true
+    ctx.remoteAccess.registerPolicy('test-guest', {
+      bindings: () => [{
+        role: { name: 'local-model', resource: 'session', actions: ['session/selectModel'] },
+        resource: { kind: 'session', id: SHARED },
+      }, ...global ? [{
+        role: { name: 'global-model', resource: 'global' as const, actions: ['session/selectModel'] as const },
+        resource: { kind: 'global' as const },
+      }] : []],
+      qualifyCall: async () => ({ kind: 'allow' }),
+      qualifyObserved: (request, effect) => {
+        const cut = effect as { kind: string; session: Agent['session']; selected: typeof selection }
+        return cut.session === shared.session && cut.selected.provider === selection.provider
+          && cut.selected.model === selection.model
+          && (cut.kind === 'session-model' ? liveEffect : cut.kind === 'session-model-default'
+            && request.resources[0]?.kind === 'global' && defaultEffect)
+          ? { kind: 'allow' } : { kind: 'deny', reason: 'no-allow' }
+      },
+    })
+    const select = () => guestCall(ctx, 'selectModel', { request: { sessionId: SHARED, ...selection } })
+    await expect(select()).resolves.toEqual({ selected: selection })
+    expect(save).not.toHaveBeenCalled()
+    global = true
+    await expect(select()).resolves.toEqual({ selected: selection })
+    expect(save).not.toHaveBeenCalled()
+    defaultEffect = true
+    await expect(select()).resolves.toEqual({ selected: selection })
+    expect(save).toHaveBeenCalledExactlyOnceWith(selection)
+    liveEffect = false
+    const before = shared.session.snapshotEvents()
+    await expect(select()).rejects.toMatchObject({ code: 'remote-access/denied' })
+    expect(shared.session.snapshotEvents()).toEqual(before)
+    expect(save).toHaveBeenCalledTimes(1)
+  })
+
+  it('qualified live commands do not activate a missing or cold identity', async () => {
+    const { ctx } = await harness()
+    await ctx.plugin(TypertGatewayService)
+    const id = brandString<SessionId>('cold-command-target')
+    const resume = vi.spyOn(ctx.agents, 'resume')
+    ctx.remoteAccess.registerPolicy('test-guest', {
+      bindings: () => [{
+        role: { name: 'cold-command', resource: 'session', actions: [
+          'session/prompt', 'session/rename', 'session/updateQueue', 'session/cancel', 'session/selectModel',
+        ] },
+        resource: { kind: 'session', id },
+      }],
+      qualifyCall: async () => ({ kind: 'allow' }),
+      qualifyObserved: () => ({ kind: 'allow' }),
+    })
+    for (const [method, request] of [
+      ['prompt', { sessionId: id, requestId: 'cold-prompt', mode: 'queue', content: [{ type: 'text', text: 'x' }] }],
+      ['rename', { sessionId: id, title: 'x' }],
+      ['updateQueue', { sessionId: id, itemId: 'absent', action: { kind: 'edit', content: [{ type: 'text', text: 'x' }] } }],
+      ['cancel', { sessionId: id }],
+      ['selectModel', { sessionId: id, provider: 'p', model: 'm' }],
+    ] as const) await expect(guestCall(ctx, method, { request })).rejects.toMatchObject({ code: 'remote-access/denied' })
+    expect(resume).not.toHaveBeenCalled()
+    expect(ctx.sessions.get(id)).toBeUndefined()
+    expect(ctx.agents.get(id)).toBeUndefined()
+  })
+
+  it('independently qualifies concrete live command effects and rejects changed eligibility before prompt append', async () => {
+    const { ctx, shared, hidden } = await harness()
+    await ctx.plugin(TypertGatewayService)
+    shared.inbox.append('next-turn', message('pending text'))
+    const input = shared.inbox.nextTurn[0]!
+    let allow = false
+    let checks = 0
+    const seen: string[] = []
+    ctx.remoteAccess.registerPolicy('test-guest', {
+      bindings: () => [SHARED, PRIVATE].map(id => ({
+        role: { name: 'test:command', resource: 'session' as const, actions: [
+          'session/prompt', 'session/rename', 'session/updateQueue', 'session/cancel', 'session/selectModel',
+        ] },
+        resource: { kind: 'session' as const, id },
+      })),
+      qualifyCall: async () => ({ kind: 'allow' }),
+      qualifyObserved: (_request, effect) => {
+        const cut = effect as { kind: string; session?: Agent['session']; agent?: Agent; message?: ReturnType<typeof message> }
+        seen.push(cut.kind)
+        checks++
+        const session = cut.session ?? cut.agent?.session
+        return allow && session === shared.session && (cut.kind !== 'session-queue' || cut.message === input)
+          ? { kind: 'allow' } : { kind: 'deny', reason: 'no-allow' }
+      },
+    })
+    const invoke = (method: string, request: Record<string, unknown>) => guestCall(ctx, method, { request })
+    const prompt = (requestId: string) => invoke('prompt', { sessionId: SHARED, requestId, mode: 'queue',
+      content: [{ type: 'text', text: 'authorized text' }] })
+    const queue = (action: Record<string, unknown>) => invoke('updateQueue', { sessionId: SHARED, itemId: input.id, action })
+    const before = shared.session.snapshotEvents()
+    const hiddenBefore = hidden.session.snapshotEvents()
+    const cancel = vi.spyOn(shared, 'cancel')
+    for (const [method, request] of [
+      ['prompt', { sessionId: SHARED, requestId: 'unqualified', mode: 'queue', content: [{ type: 'text', text: 'denied' }] }],
+      ['rename', { sessionId: SHARED, title: 'denied' }],
+      ['updateQueue', { sessionId: SHARED, itemId: input.id, action: { kind: 'edit', content: [{ type: 'text', text: 'denied' }] } }],
+      ['cancel', { sessionId: SHARED }],
+      ['selectModel', { sessionId: SHARED, provider: 'p', model: 'm' }],
+    ] as const) await expect(invoke(method, request)).rejects.toMatchObject({ code: 'remote-access/denied' })
+    expect(shared.session.snapshotEvents()).toEqual(before)
+    expect(hidden.session.snapshotEvents()).toEqual(hiddenBefore)
+    expect(cancel).not.toHaveBeenCalled()
+    expect(seen).toEqual(expect.arrayContaining(['session-prompt', 'session-rename', 'session-queue', 'session-cancel', 'session-model']))
+    allow = true
+    await expect(queue({ kind: 'remove' })).rejects.toMatchObject({ code: 'remote-access/denied' })
+    await expect(queue({ kind: 'edit', content: [{ type: 'text', text: 'edited text' }] })).resolves.toEqual({ accepted: true })
+    expect(shared.inbox.nextTurn.find(item => item.id === input.id)?.content).toEqual([{ type: 'text', text: 'edited text' }])
+    const admit = ctx.attachments.admitPromptContent.bind(ctx.attachments)
+    const entered = Promise.withResolvers<undefined>()
+    const release = Promise.withResolvers<undefined>()
+    const spy = vi.spyOn(ctx.attachments, 'admitPromptContent').mockImplementation(async (content) => {
+      entered.resolve(undefined)
+      await release.promise
+      return admit(content)
+    })
+    const pending = prompt('withdrawn')
+    const rejected = expect(pending).rejects.toMatchObject({ code: 'remote-access/denied' })
+    await entered.promise
+    allow = false
+    release.resolve(undefined)
+    await rejected
+    spy.mockRestore()
+    allow = true
+    const previousChecks = checks
+    await expect(prompt('permitted')).resolves.toEqual({ accepted: true })
+    expect(checks).toBeGreaterThan(previousChecks)
+    const accepted = shared.session.snapshotEvents()
+    await expect(prompt('permitted')).rejects.toMatchObject({ code: 'remote-access/denied' })
+    expect(shared.session.snapshotEvents()).toEqual(accepted)
+  })
+
   it('qualifies the actual follow opening and refuses subsequent frames after observed eligibility is withdrawn', async () => {
     const { ctx, shared } = await harness()
     await ctx.plugin(TypertGatewayService)
@@ -488,7 +634,8 @@ describe('Session Controller access', () => {
   })
 
   it('records a non-owner caller on the prompt source and leaves owner sources unchanged', async () => {
-    const { shared, as } = await harness()
+    const { ctx, shared, as } = await harness()
+    guestPolicy(ctx, { role: { name: 'test:prompt', resource: 'session', actions: ['session/prompt'] }, resource: { kind: 'session', id: SHARED } })
     const signal = new AbortController().signal
     const prompt = (principal: Principal, requestId: string) => as(principal, 'prompt').sessionController.prompt({
       sessionId: SHARED,
