@@ -548,6 +548,65 @@ describe('first snapshots', () => {
   })
 })
 
+describe('Host projection invalidation', () => {
+  it('wakes only the affected caller and removes observations on disposal', async () => {
+    const { ctx, access } = await setup()
+    const guest = vi.fn()
+    const other = vi.fn()
+    const owner = vi.fn()
+    const direct = vi.fn()
+    const subscribe = (principal: Principal, notify: () => void) =>
+      ctx.extend({ invocation: invocationOf(ctx, principal) }).remoteAccess.observeInvalidation(notify)
+    const stopGuest = subscribe(GUEST, guest)
+    const stopOther = subscribe(OTHER, other)
+    const stopOwner = subscribe(OWNER, owner)
+    const stopDirect = access.observeInvalidation(direct)
+    try {
+      access.invalidate({ guest: GUEST.guest, kind: 'test-guest' })
+      expect(guest).toHaveBeenCalledTimes(1)
+      expect(other).not.toHaveBeenCalled()
+      access.invalidate()
+      expect(guest).toHaveBeenCalledTimes(2)
+      expect(other).toHaveBeenCalledTimes(1)
+      expect(owner).not.toHaveBeenCalled()
+      expect(direct).not.toHaveBeenCalled()
+      stopGuest()
+      stopGuest()
+      const release = access.registerPolicy('test-guest', new GuestPolicy())
+      expect(guest).toHaveBeenCalledTimes(2)
+      expect(other).toHaveBeenCalledTimes(2)
+      release()
+      expect(other).toHaveBeenCalledTimes(3)
+    } finally {
+      stopGuest()
+      stopOther()
+      stopOwner()
+      stopDirect()
+    }
+    access.invalidate()
+    expect(other).toHaveBeenCalledTimes(3)
+  })
+
+  it('isolates a failed wake-up from the remaining observers', async () => {
+    const { ctx, access } = await setup()
+    const warn = vi.spyOn(ctx.logger, 'warn').mockImplementation(() => {})
+    const caller = ctx.extend({ invocation: invocationOf(ctx, GUEST) }).remoteAccess
+    const error = new Error('fixture wake-up failure')
+    const stopFailure = caller.observeInvalidation(() => { throw error })
+    const notify = vi.fn()
+    const stopSuccess = caller.observeInvalidation(notify)
+    try {
+      access.invalidate(GUEST)
+      expect(notify).toHaveBeenCalledTimes(1)
+      expect(warn).toHaveBeenCalledWith('remote access: projection wake-up failed', error)
+    } finally {
+      stopFailure()
+      stopSuccess()
+      warn.mockRestore()
+    }
+  })
+})
+
 describe('remoteAccess/follow', () => {
   it('sends the owner one owner baseline and nothing else', async () => {
     const { ctx } = await setup()

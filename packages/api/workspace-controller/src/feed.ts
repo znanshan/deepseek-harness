@@ -16,8 +16,8 @@ import type {
   WorkspaceView,
 } from './types.ts'
 
-/** The frames the feed produces: every follow frame except `replace`, which only access filtering sends. */
-type WorkspaceFeedFrame = Exclude<WorkspaceFollowFrame, { readonly type: 'replace' }>
+/** Committed domain increments, separate from access-driven replacement. */
+type WorkspaceIncrement = Exclude<WorkspaceFollowFrame, { readonly type: 'baseline' | 'replace' }>
 
 /**
  * Project one authoritative Workspace entity into its Remote value.
@@ -84,15 +84,16 @@ export class WorkspaceFeed {
   /**
    * Open one generation beginning with a complete baseline.
    * @param signal - generation cancellation.
-   * @returns baseline followed by ordered Workspace increments.
+   * @param observeAccess - optional subscription to this reader's access invalidation.
+   * @returns baseline followed by ordered increments and access replacements.
    */
-  async *follow(signal: AbortSignal): AsyncIterable<WorkspaceFeedFrame> {
+  async *follow(signal: AbortSignal, observeAccess?: (notify: () => void) => () => void): AsyncIterable<WorkspaceFollowFrame> {
     signal.throwIfAborted()
-    const follower = new WorkspaceFollower()
+    const follower = new WorkspaceFollower(signal, observeAccess)
     this.followers.add(follower)
     try {
       yield { type: 'baseline', value: this.baseline() }
-      yield* follower.read(signal)
+      yield* follower.read(() => this.baseline())
     } finally {
       this.followers.delete(follower)
       follower.close()
@@ -142,7 +143,7 @@ export class WorkspaceFeed {
     })
   }
 
-  private publish(frame: Exclude<WorkspaceFeedFrame, { readonly type: 'baseline' }>): void {
+  private publish(frame: WorkspaceIncrement): void {
     for (const follower of this.followers) follower.push(frame)
   }
 }
@@ -152,46 +153,69 @@ function sameStrings(left: readonly string[], right: readonly string[]): boolean
 }
 
 class WorkspaceFollower {
-  private readonly frames = new Deque<WorkspaceFeedFrame>()
+  private readonly frames = new Deque<WorkspaceIncrement>()
   private waiting: (() => void) | undefined
   private closed = false
+  private refreshPending = false
+  private readonly unobserve: (() => void) | undefined
+  private readonly abort = (): void => { this.close() }
 
-  push(frame: WorkspaceFeedFrame): void {
+  constructor(private readonly signal: AbortSignal, observeAccess?: (notify: () => void) => () => void) {
+    this.unobserve = observeAccess?.(() => { this.refresh() })
+    signal.addEventListener('abort', this.abort, { once: true })
+    if (signal.aborted) this.close()
+  }
+
+  push(frame: WorkspaceIncrement): void {
     /* v8 ignore next -- closed followers are removed before later publication can reach them. */
     if (this.closed) return
     this.frames.pushBack(frame)
     this.waiting?.()
   }
 
-  close(): void {
+  refresh(): void {
     if (this.closed) return
-    this.closed = true
+    this.refreshPending = true
     this.waiting?.()
   }
 
-  async *read(signal: AbortSignal): AsyncIterable<WorkspaceFeedFrame> {
-    while (!this.closed && !signal.aborted) {
+  close(): void {
+    if (this.closed) return
+    this.closed = true
+    this.signal.removeEventListener('abort', this.abort)
+    this.unobserve?.()
+    this.frames.clear()
+    this.waiting?.()
+  }
+
+  async *read(baseline: () => WorkspaceBaseline): AsyncIterable<WorkspaceFollowFrame> {
+    while (!this.closed) {
       const frame = this.frames.popFront()
       if (frame !== undefined) {
         yield frame
         continue
       }
-      await this.wait(signal)
+      // Drain committed increments before reading a current replacement.
+      // An older queued row must not overwrite the replacement afterwards.
+      if (this.refreshPending) {
+        this.refreshPending = false
+        yield { type: 'replace', value: baseline() }
+        continue
+      }
+      await this.wait()
     }
   }
 
-  private wait(signal: AbortSignal): Promise<void> {
+  private wait(): Promise<void> {
     return new Promise((resolve) => {
       const finish = (): void => {
-        signal.removeEventListener('abort', finish)
         /* v8 ignore next -- one read owns the sole installed wait callback. */
         if (this.waiting === finish) this.waiting = undefined
         resolve()
       }
       this.waiting = finish
-      signal.addEventListener('abort', finish, { once: true })
-      /* v8 ignore next -- native signals and the private queue cannot change during this synchronous setup. */
-      if (signal.aborted || this.closed || this.frames.size > 0) finish()
+      /* v8 ignore next -- the private queue cannot change during this synchronous setup. */
+      if (this.closed || this.frames.size > 0 || this.refreshPending) finish()
     })
   }
 }

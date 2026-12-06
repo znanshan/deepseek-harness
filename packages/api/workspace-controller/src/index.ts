@@ -210,6 +210,8 @@ export class WorkspaceController extends TypertRemoteService {
   /**
    * Stream a complete Workspace baseline followed by ordered increments. A
    * non-owner receives only the Workspaces and Sessions `allows()` admits.
+   * Access invalidation replaces the filtered projection after queued domain
+   * increments, even when the Workspace itself has not changed.
    * When a delivered Workspace is no longer admitted at its next change or
    * the next order change, the stream sends a `replace` frame with the
    * complete filtered state instead of a `remove`, because a Client never
@@ -221,9 +223,10 @@ export class WorkspaceController extends TypertRemoteService {
   @Remote({ mode: 'stream' })
   async *follow(signal: AbortSignal): AsyncIterable<WorkspaceFollowFrame> {
     const access = this.ctx.remoteAccess
-    const visible = (workspaceId: WorkspaceId): boolean => access.allows({ kind: 'workspace', id: workspaceId })
+    const admitted = (): boolean => access.allows({ kind: 'global' })
+    const visible = (workspaceId: WorkspaceId): boolean => admitted() && access.allows({ kind: 'workspace', id: workspaceId })
     const sessions = (sessionIds: readonly SessionId[]): SessionId[] =>
-      sessionIds.filter(sessionId => access.allows({ kind: 'session', id: sessionId }))
+      sessionIds.filter(sessionId => admitted() && access.allows({ kind: 'session', id: sessionId }))
     /** Workspaces this generation has delivered and not yet removed. */
     const delivered = new Set<WorkspaceId>()
     /** The admitted part of `value`; it becomes the delivered set. */
@@ -237,10 +240,13 @@ export class WorkspaceController extends TypertRemoteService {
         pinnedSessionIds: sessions(value.pinnedSessionIds),
       }
     }
-    for await (const frame of this.feed.follow(signal)) {
+    for await (const frame of this.feed.follow(signal, notify => access.observeInvalidation(notify))) {
       switch (frame.type) {
         case 'baseline':
           yield { type: 'baseline', value: filtered(frame.value) }
+          break
+        case 'replace':
+          yield { type: 'replace', value: filtered(frame.value) }
           break
         case 'upsert': {
           const workspaceId = frame.workspace.workspaceId

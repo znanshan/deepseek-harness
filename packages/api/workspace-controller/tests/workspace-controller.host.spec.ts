@@ -590,6 +590,93 @@ describe('WorkspaceController follow', () => {
     await expect(iterator.next()).resolves.toEqual({ done: true, value: undefined })
   })
 
+  it('replaces the visible membership on access changes without a Workspace write', async () => {
+    const { controller, ctx, root } = await harness()
+    const { workspace: shown } = await controller.create({ path: stageDir(root, 'shown') })
+    const workspace = ctx.workspaceRegistry.get(shown.workspaceId)
+    if (workspace === undefined) throw new Error('fixture Workspace disappeared')
+    const first = await createLiveSession(ctx, { id: brandString<SessionId>('first'), meta: { cwd: shown.path } })
+    const second = await createLiveSession(ctx, { id: brandString<SessionId>('second'), meta: { cwd: shown.path } })
+    const hidden = await createLiveSession(ctx, { id: brandString<SessionId>('hidden'), meta: { cwd: shown.path } })
+    for (const session of [first, second, hidden]) await workspace.attachSession(session.id)
+    const principal: Principal = { kind: 'test-guest', guest: 'membership-refresh' }
+    const selected = new Set([first.id])
+    let globalGranted = true
+    ctx.remoteAccess.registerPolicy('test-guest', {
+      bindings: guest => guest.guest === 'membership-refresh' ? [
+        ...globalGranted ? [{ role: FOLLOWER, resource: { kind: 'global' } as const }] : [],
+        { role: WORKSPACE_VIEWER, resource: { kind: 'workspace', id: shown.workspaceId } },
+        ...[...selected].map(id => ({ role: SESSION_VIEWER, resource: { kind: 'session', id } as const })),
+      ] : [],
+    })
+    const abort = new AbortController()
+    const iterator = followerContext(ctx, principal).workspaceController.follow(abort.signal)[Symbol.asyncIterator]()
+    // Bound each expected frame and abort the real generation on failure.
+    const read = async () => {
+      const timer = setTimeout(() => { abort.abort() }, 1000)
+      try { return await iterator.next() } finally { clearTimeout(timer) }
+    }
+    const expected = (sessionIds: readonly SessionId[], type: 'baseline' | 'replace') => ({
+      done: false,
+      value: { type, value: { items: [expect.objectContaining({ workspaceId: shown.workspaceId, sessionIds })],
+        archivedSessionIds: [], pinnedSessionIds: [] } },
+    })
+    try {
+      await expect(read()).resolves.toEqual(expected([first.id], 'baseline'))
+      selected.add(second.id)
+      ctx.remoteAccess.invalidate(principal)
+      await expect(read()).resolves.toEqual(expected([second.id, first.id], 'replace'))
+      selected.delete(first.id)
+      ctx.remoteAccess.invalidate(principal)
+      await expect(read()).resolves.toEqual(expected([second.id], 'replace'))
+      selected.add(first.id)
+      ctx.remoteAccess.invalidate(principal)
+      await expect(read()).resolves.toEqual(expected([second.id, first.id], 'replace'))
+      // Another principal's invalidation does not replace this projection.
+      ctx.remoteAccess.invalidate({ kind: 'test-guest', guest: 'other' })
+      await controller.rename({ workspaceId: shown.workspaceId, title: 'queued' })
+      // The committed increment remains ordered before the access replacement.
+      selected.delete(first.id)
+      ctx.remoteAccess.invalidate(principal)
+      await expect(read()).resolves.toMatchObject({ done: false, value: {
+        type: 'upsert', workspace: { title: 'queued', sessionIds: [second.id] },
+      } })
+      await expect(read()).resolves.toEqual(expected([second.id], 'replace'))
+      // An open stream must not disclose a resource when its global action is withdrawn.
+      globalGranted = false
+      ctx.remoteAccess.invalidate(principal)
+      await expect(read()).resolves.toEqual({ done: false, value: {
+        type: 'replace', value: { items: [], archivedSessionIds: [], pinnedSessionIds: [] },
+      } })
+      globalGranted = true
+      ctx.remoteAccess.invalidate(principal)
+      await expect(read()).resolves.toEqual(expected([second.id], 'replace'))
+      expect(workspace.sessionIds).toEqual([hidden.id, second.id, first.id])
+    } finally {
+      abort.abort()
+      await iterator.return?.()
+    }
+  })
+
+  it.each(['abort', 'dispose'] as const)('releases the access subscription on %s while the reader is paused', async (end) => {
+    const { ctx } = await harness()
+    const feed = new WorkspaceFeed(ctx)
+    const abort = new AbortController()
+    const unsubscribe = vi.fn()
+    const iterator = feed.follow(abort.signal, () => unsubscribe)[Symbol.asyncIterator]()
+    try {
+      await expect(nextFrame(iterator)).resolves.toMatchObject({ type: 'baseline' })
+      if (end === 'abort') abort.abort()
+      else await ctx.fiber.dispose()
+      expect(unsubscribe).toHaveBeenCalledTimes(1)
+      await expect(iterator.next()).resolves.toEqual({ done: true, value: undefined })
+      expect(unsubscribe).toHaveBeenCalledTimes(1)
+    } finally {
+      abort.abort()
+      await iterator.return?.()
+    }
+  })
+
   it('ignores unrelated domain writes and closes active followers on disposal', async () => {
     const { controller, ctx, root } = await harness()
     const abort = new AbortController()
