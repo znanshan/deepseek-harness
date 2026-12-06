@@ -19,7 +19,7 @@ import type { Session, SessionEvent, SessionHeader } from '@deepseek-ai/dsh-sess
 import type { SessionData } from '@deepseek-ai/dsh-session-data'
 import { RemoteError, type PeerId, type Principal, type RemoteInvocation } from '@deepseek-ai/dsh-typert-protocol'
 import type { RemoteAccessBinding } from '@deepseek-ai/dsh-api-remote-access'
-import type { SessionCreateRequest, SessionCreateValue } from '../src/types.ts'
+import type { SessionCreateRequest, SessionCreateValue, SessionForkRequest, SessionForkValue } from '../src/types.ts'
 import type { WorkspaceId } from '@deepseek-ai/dsh-workspace'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createSessionTestRemote, mountTestPersistence, storeSession } from './test-remote.ts'
@@ -95,7 +95,11 @@ function restrictedCreate(ctx: Context, ...bindings: RemoteAccessBinding[]) {
     }
     return ctx.extend({ invocation }).sessionController.create(request)
   }
-  return { held, create }
+  const fork = (request: SessionForkRequest) => ctx.typertGateway.invoke({
+    namespace: 'session', method: 'fork', args: { request }, signal,
+    peer: { id: 'preset-create-test' as PeerId, ctx, principal, interactions: 'none', signal, dispose: async () => {} },
+  }) as Promise<SessionForkValue>
+  return { held, create, fork }
 }
 
 const createGlobal: RemoteAccessBinding = {
@@ -239,7 +243,11 @@ async function harness(options: HarnessOptions = {}) {
       const { session, data } = await reopen(id)
       return publish(session, data, resume.setup, resume.agentOptions)
     },
-    createFromData: () => Promise.reject(new Error('unexpected createFromData')),
+    async createFromData(_ownerCtx, data, options) {
+      const session = prepareStoredSession(ctx, data, { mode: options.mode })
+      await data.flush()
+      return publish(session, data, options.setup, options.agentOptions)
+    },
   }
   ctx.agents.setFactory(factory)
   const remote = await createSessionTestRemote(ctx, {
@@ -280,6 +288,71 @@ function completedTurn(seq: number): SessionEvent[] {
     { type: 'turn/end', seq: SessionSeq(seq + 1), time: 2, data: { turn: 1, reason: { kind: 'completed' } } },
   ]
 }
+
+describe('session.fork admission', () => {
+  it('rechecks the inherited preset after async resolution and before any fork identity is created', async () => {
+    const id = brandString<SessionId>('restricted-fork-revoked')
+    const resolving = new Map<string, Promise<void>>()
+    const { ctx, remote } = await harness({ gateway: true, presets: ['standard'], resolving })
+    await remote.create({ sessionId: id })
+    const source = ctx.sessions.get(id)!
+    source.append('turn/start', { turn: 1 })
+    source.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+    const before = source.snapshotEvents()
+    const waiting = Promise.withResolvers<undefined>()
+    const enteredResolution = Promise.withResolvers<undefined>()
+    resolving.set('standard', waiting.promise)
+    const resolve = ctx.agentPresets.resolve.bind(ctx.agentPresets)
+    vi.spyOn(ctx.agentPresets, 'resolve').mockImplementation(async id => { enteredResolution.resolve(undefined); return resolve(id) })
+    const { fork, held } = restrictedCreate(ctx,
+      { role: { name: 'fork-source', resource: 'session', actions: ['session/fork'] }, resource: { kind: 'session', id } },
+      { role: { name: 'fork-global', resource: 'global', actions: ['session/fork'] }, resource: { kind: 'global' } },
+      { role: { name: 'fork-preset', resource: 'agentPreset', actions: ['session/fork'] },
+        resource: { kind: 'agentPreset', id: 'standard' } },
+    )
+    const pending = fork({ sessionId: id })
+    await enteredResolution.promise
+    held.splice(2)
+    waiting.resolve(undefined)
+    await expect(pending).rejects.toMatchObject(denied)
+    expect(ctx.agents.list()).toHaveLength(1)
+    expect(source.snapshotEvents()).toEqual(before)
+  })
+
+  it('requires separate source, global and inherited preset grants before creating a fork', async () => {
+    const id = brandString<SessionId>('restricted-fork')
+    const { ctx, remote, presetOf } = await harness({ gateway: true, presets: ['standard', 'internal'] })
+    await remote.create({ sessionId: id, agentPreset: 'internal' })
+    const source = ctx.sessions.get(id)!
+    source.append('turn/start', { turn: 1 })
+    source.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+    const before = source.snapshotEvents()
+    const sourceGrant: RemoteAccessBinding = {
+      role: { name: 'fork-source', resource: 'session', actions: ['session/fork'] }, resource: { kind: 'session', id },
+    }
+    const globalGrant: RemoteAccessBinding = {
+      role: { name: 'fork-global', resource: 'global', actions: ['session/fork'] }, resource: { kind: 'global' },
+    }
+    const presetGrant = (id: string): RemoteAccessBinding => ({
+      role: { name: 'fork-preset', resource: 'agentPreset', actions: ['session/fork'] }, resource: { kind: 'agentPreset', id },
+    })
+    const { fork, held } = restrictedCreate(ctx, sourceGrant)
+    await expect(fork({ sessionId: id })).rejects.toMatchObject(denied)
+    held.push(globalGrant, presetGrant('standard'))
+    await expect(fork({ sessionId: id })).rejects.toMatchObject(denied)
+    expect(ctx.agents.list()).toHaveLength(1)
+    expect(source.snapshotEvents()).toEqual(before)
+    held.push(presetGrant('internal'))
+    const child = await fork({ sessionId: id })
+    expect(child.sessionId).not.toBe(id)
+    expect(presetOf(child.sessionId)).toBe('internal')
+    expect(ctx.agents.list()).toHaveLength(2)
+    expect(source.snapshotEvents()).toEqual(before)
+    held.splice(0)
+    await expect(fork({ sessionId: id })).rejects.toMatchObject(denied)
+    expect(ctx.agents.list()).toHaveLength(2)
+  })
+})
 
 describe('session.create Agent preset identity', () => {
   it('enforces independent create and select resources through actual Gateway dispatch', async () => {

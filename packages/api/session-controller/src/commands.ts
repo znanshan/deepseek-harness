@@ -23,7 +23,7 @@ import type { Session, SessionEvent, SessionHeader, SessionId, UserMessage } fro
 import { SessionQueryError, type SessionObservation } from '@deepseek-ai/dsh-session-query'
 import { SessionTitleInvalidError } from '@deepseek-ai/dsh-session-title'
 import { assertNever } from '@deepseek-ai/dsh-util-values'
-import { RemoteError, remoteErrorOf } from '@deepseek-ai/dsh-typert-protocol'
+import { RemoteError, remoteErrorOf, type RemoteAccessResource } from '@deepseek-ai/dsh-typert-protocol'
 import type { Workspace } from '@deepseek-ai/dsh-workspace'
 import {
   ApiSessionAgentController,
@@ -228,9 +228,13 @@ export class SessionCommandController {
    * completed-turn prefix. An open cut receives synthetic fork closers. A
    * `side` child records the source Session as its `parentSession`.
    * @param request - source Session, optional exact event boundary, and optional child origin.
+   * @param admit - Host-owned authorization of concrete fork resources.
+   * @param signal - caller cancellation before the durable fork effect.
    * @returns the new Session identity.
    */
-  async fork(request: SessionForkRequest): Promise<SessionForkValue> {
+  async fork(request: SessionForkRequest, admit?: (resources: readonly RemoteAccessResource[]) => void, signal?: AbortSignal): Promise<SessionForkValue> {
+    const resources: RemoteAccessResource[] = [{ kind: 'session', id: request.sessionId }, { kind: 'global' }]
+    admit?.(resources)
     let atSeq: ReturnType<typeof SessionSeq> | undefined
     try {
       atSeq = request.atSeq === undefined ? undefined : SessionSeq(request.atSeq)
@@ -242,7 +246,7 @@ export class SessionCommandController {
     if (origin !== undefined && origin !== 'side') {
       throw new RemoteError('gateway/bad-request', 'origin must be "side"', {})
     }
-    if (request.allowMigration === false && this.ctx.sessions.get(request.sessionId) === undefined) {
+    if ((request.allowMigration === false || admit !== undefined) && this.ctx.sessions.get(request.sessionId) === undefined) {
       const stored = await this.ctx.get('sessionPersistence')?.stat(request.sessionId)
       if (stored?.formatStatus === 'migration-required' && this.ctx.sessions.get(request.sessionId) === undefined) {
         throw new RemoteError('session/migration-required', 'Open the source Session to complete migration before forking', {
@@ -251,8 +255,9 @@ export class SessionCommandController {
       }
     }
     let observed: SessionObservation
+    admit?.(resources)
     try {
-      observed = await this.ctx.sessionQuery.observeSession(request.sessionId)
+      observed = await this.ctx.sessionQuery.observeSession(request.sessionId, signal === undefined ? {} : { signal })
     } catch (error) {
       if (error instanceof SessionQueryError
         && error.code === 'SESSION_QUERY_SESSION_NOT_FOUND') {
@@ -267,6 +272,16 @@ export class SessionCommandController {
       )
     }
     using source = observed
+    let presetId = this.agents.presetForObservation(source)
+    const refuse = (): never => {
+      throw new RemoteError('remote-access/denied', 'Fork is unavailable', { action: 'session/fork', reason: 'no-allow' })
+    }
+    if (admit !== undefined) {
+      presetId ??= this.ctx.get('agentPresets')?.defaultId
+      if (presetId === undefined) return refuse()
+      resources.push({ kind: 'agentPreset', id: presetId })
+      admit(resources)
+    }
     // A side child of a subagent would inherit the delegated approval policy and preset without the delegation.
     if (request.origin === 'side' && source.header.origin === 'subagent') {
       throw new RemoteError('gateway/bad-request', 'a subagent Session cannot be the source of a side conversation', {})
@@ -296,7 +311,11 @@ export class SessionCommandController {
       )
     }
     const childId = brandString<SessionId>(`session-${randomUUID()}`)
-    const composition = await this.agents.composeAgent(this.agents.presetForObservation(source))
+    const composition = await this.agents.composeAgent(presetId, admit !== undefined)
+    if (admit !== undefined && composition.agentPreset !== presetId) return refuse()
+    // SessionData.fork creates the durable child and seed. Recheck before that effect.
+    admit?.(resources)
+    signal?.throwIfAborted()
     try {
       const { provider, model } = this.ctx.agentDefaultModel.currentSelection()
       const agents = this.ctx.agents
