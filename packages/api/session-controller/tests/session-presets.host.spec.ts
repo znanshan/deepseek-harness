@@ -8,7 +8,7 @@ import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted
 import AgentRegistry from '@deepseek-ai/dsh-agent'
 import LocalFileSystem from '@deepseek-ai/dsh-fs-local'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
-import type { Agent, AgentFactory } from '@deepseek-ai/dsh-agent'
+import type { Agent, AgentFactory, AgentOptions } from '@deepseek-ai/dsh-agent'
 import { createLiveSession, prepareStoredSession } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { agentPresetProjectionDefinition } from '@deepseek-ai/dsh-agent-preset-registry'
 import { buildSessionHeader, SESSION_FORMAT_VERSION, type SessionId, SessionSeq } from '@deepseek-ai/dsh-session'
@@ -42,6 +42,7 @@ interface StoredSession {
 interface HarnessOptions {
   /** Declared presets; the first is the default. Omitted, no roster is composed. */
   readonly presets?: readonly string[]
+  readonly reserveInitialSystemHeadPresets?: string[]
   /** Stored Sessions keyed by id. */
   readonly stored?: ReadonlyMap<SessionId, StoredSession>
   /** Stored Sessions whose writer another owner holds. */
@@ -128,9 +129,11 @@ async function harness(options: HarnessOptions = {}) {
     session: Session,
     data: SessionData,
     setup: Parameters<AgentFactory['createAgent']>[1]['setup'],
+    agentOptions?: AgentOptions,
   ): Promise<{ agent: Agent; dispose: () => Promise<void> }> => {
     const agent = stubAgent(session)
     ;(agent as { ctx?: Context }).ctx = ctx
+    ;(agent as { options?: AgentOptions }).options = agentOptions ?? {}
     const detach = ctx.effect(() => ctx.sessions.enter(session))
     try {
       ctx.sessions.announce(session)
@@ -156,7 +159,7 @@ async function harness(options: HarnessOptions = {}) {
       const data = await ctx.sessionData.create(buildSessionHeader(create.sessionId, create.meta === undefined ? {} : create.meta))
       const session = prepareStoredSession(ctx, data, { mode: 'create' })
       await data.flush()
-      return publish(session, data, create.setup)
+      return publish(session, data, create.setup, create.agentOptions)
     },
     async resume(_ownerCtx, resume) {
       const id = resume.resumeSessionId
@@ -183,7 +186,7 @@ async function harness(options: HarnessOptions = {}) {
       }
       resumed.push(id)
       const { session, data } = await reopen(id)
-      return publish(session, data, resume.setup)
+      return publish(session, data, resume.setup, resume.agentOptions)
     },
     createFromData: () => Promise.reject(new Error('unexpected createFromData')),
   }
@@ -191,6 +194,8 @@ async function harness(options: HarnessOptions = {}) {
   const remote = await createSessionTestRemote(ctx, {
     defaultModelSelection: () => ({ provider: 'test', model: 'test-model' }),
     cwd,
+    ...options.reserveInitialSystemHeadPresets === undefined
+      ? {} : { reserveInitialSystemHeadPresets: options.reserveInitialSystemHeadPresets },
   })
   const presetOf = (id: SessionId): string | null | undefined => {
     const session = ctx.sessions.get(id)
@@ -225,13 +230,29 @@ function completedTurn(seq: number): SessionEvent[] {
 }
 
 describe('session.create Agent preset identity', () => {
+  it('uses the host-owned protected-head preset policy and follows blank preset switches in either direction', async () => {
+    const { ctx, remote } = await harness({ presets: ['standard', 'surface'], reserveInitialSystemHeadPresets: ['surface'] })
+    const id = brandString<SessionId>('head-policy')
+    await remote.create({ sessionId: id })
+    const live = ctx.agents.get(id)!
+    expect(live.options.reserveInitialSystemHead).not.toBe(true)
+    await ctx.get('agentPresets')!.select(live, 'surface')
+    expect(live.options.reserveInitialSystemHead).toBe(true)
+    await ctx.get('agentPresets')!.select(live, 'standard')
+    expect(live.options.reserveInitialSystemHead).not.toBe(true)
+    const reused = await remote.create({ sessionId: id, agentPreset: 'surface' })
+    expect(reused).toMatchObject({ ok: true, value: { sessionId: id, agentPreset: 'surface' } })
+    expect(live.options.reserveInitialSystemHead).toBe(true)
+  })
+
   it('records the canonical spelling of the requested project directory', async () => {
     const { ctx, remote, cwd } = await harness({ presets: ['standard'] })
     await ctx.plugin(LocalFileSystem, { cwd })
     const real = join(cwd, 'real')
     const link = join(cwd, 'link')
     mkdirSync(real)
-    symlinkSync(real, link)
+    // Directory alias on Windows without requiring SeCreateSymbolicLinkPrivilege.
+    symlinkSync(real, link, process.platform === 'win32' ? 'junction' : 'dir')
     await remote.create({ sessionId: brandString<SessionId>('canonical'), cwd: link })
     // The filesystem canonicalizes with native semantics, which also expands Windows short names.
     expect(ctx.agents.get(brandString<SessionId>('canonical'))?.session.header.cwd).toBe(realpathSync.native(real))
@@ -496,7 +517,7 @@ describe('session.create reuse of a stored blank Session', () => {
     const real = join(base, 'real')
     const link = join(base, 'link')
     mkdirSync(real)
-    symlinkSync(real, link)
+    symlinkSync(real, link, process.platform === 'win32' ? 'junction' : 'dir')
     const { ctx, remote, resumed } = await harness({
       presets: ['standard'],
       stored: new Map([[draft, { header: storedHeader(draft, realpathSync.native(real)), events: [modelSelection(0)] }]]),

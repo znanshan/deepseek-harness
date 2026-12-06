@@ -23,6 +23,7 @@ import {
   LlmError,
   createAssistantMessage,
   createDeveloperMessage,
+  createSystemMessage,
   errorChain,
   markAgentLoopRequest,
 } from '@deepseek-ai/dsh-llm'
@@ -321,7 +322,12 @@ export class ReactLoopAgent implements Agent {
     signal.throwIfAborted()
     const turn = phase.turn + 1
     try {
-      this.session.append('turn/start', { turn })
+      if (this.options.reserveInitialSystemHead === true && turn === 1 && this.session.surface.nodes.length === 0) {
+        this.session.append([
+          ['turn/start', { turn }],
+          ['system/message', { turn, step: 0, message: createSystemMessage('') }, { surfaceOp: 'append' }],
+        ])
+      } else this.session.append('turn/start', { turn })
     } catch (error: unknown) {
       this.throwError(error)
     }

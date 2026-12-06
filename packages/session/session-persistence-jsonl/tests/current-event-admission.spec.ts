@@ -1,5 +1,6 @@
 import { Context } from '@deepseek-ai/cordis'
-import { SESSION_FORMAT_VERSION, type SessionId, SessionSeq } from '@deepseek-ai/dsh-session'
+import { SESSION_FORMAT_VERSION, type SessionId, SessionSeq, type SessionEvent } from '@deepseek-ai/dsh-session'
+import { createSystemMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
 import * as JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -84,6 +85,70 @@ describe('current event admission at EOF', () => {
       await writer.close()
     }
     expect((await readFile(path)).subarray(0, bytes.length)).toEqual(bytes)
+  })
+
+  it.each(['none', 'zstd'] as const)('admits the empty first head in a later %s batch and rejects a misplaced head before physical mutation', async (compression) => {
+    await ctx.fiber.dispose()
+    ctx = new Context()
+    await ctx.plugin(JsonlSessionPersistence, { root, compression })
+    const firstTurn: SessionEvent = { type: 'turn/start', seq: SessionSeq(0), time: 1, data: { turn: 1 } }
+    const head = (seq: number): SessionEvent => ({
+      type: 'system/message', seq: SessionSeq(seq), time: seq + 1, surfaceOp: 'append',
+      data: { turn: 1, step: 0, message: createSystemMessage('') },
+    })
+    const human = (seq: number): SessionEvent => ({
+      type: 'user/message', seq: SessionSeq(seq), time: seq + 1, surfaceOp: 'append',
+      data: createUserMessage({ content: [{ type: 'text', text: 'original Human' }], source: { kind: 'user' } }),
+    })
+    const { type: _type, ...meta } = header
+    const writer = await ctx.sessionPersistence.create(meta)
+    const path = generationLogPath(root, undefined, id, SESSION_FORMAT_VERSION, compression)
+    try {
+      await expect(writer.append([head(0)])).rejects.toThrow(/open first turn/)
+      await expect(readFile(path)).rejects.toMatchObject({ code: 'ENOENT' })
+      await writer.append([firstTurn])
+      const original = await readFile(path)
+      await expect(writer.append([human(1), head(2)])).rejects.toThrow()
+      expect(await readFile(path)).toEqual(original)
+      await writer.append([head(1), human(2)])
+      const accepted = await readFile(path)
+      await expect(writer.append([head(3)])).rejects.toThrow()
+      expect(await readFile(path)).toEqual(accepted)
+    } finally {
+      await writer.close()
+    }
+    const beforeResume = await readFile(path)
+    const resumed = await ctx.sessionPersistence.open(id, 'write')
+    try {
+      await expect(resumed.append([head(3)])).rejects.toThrow(/precede all model steps and surface messages/)
+      expect(await readFile(path)).toEqual(beforeResume)
+      const realStep = { turn: 2, step: 1 }
+      await resumed.append([
+        { type: 'turn/end', seq: SessionSeq(3), time: 4, data: { turn: 1, reason: { kind: 'completed' } } },
+        { type: 'turn/start', seq: SessionSeq(4), time: 5, data: { turn: 2 } },
+        { type: 'step/start', seq: SessionSeq(5), time: 6, data: realStep },
+        { type: 'system/message', seq: SessionSeq(6), time: 7,
+          data: { ...realStep, message: createSystemMessage('real first prompt') },
+          surfaceOp: { op: 'replace', startSeq: SessionSeq(1), endSeq: SessionSeq(1) }, sourceEventSeqs: [SessionSeq(1)] },
+        { type: 'step/end', seq: SessionSeq(7), time: 8, data: realStep },
+        { type: 'turn/end', seq: SessionSeq(8), time: 9, data: { turn: 2, reason: { kind: 'completed' } } },
+      ])
+    } finally {
+      await resumed.close()
+    }
+    expect((await readFile(path)).subarray(0, beforeResume.length)).toEqual(beforeResume)
+    await ctx.fiber.dispose()
+    ctx = new Context()
+    await ctx.plugin(JsonlSessionPersistence, { root, compression })
+    const reader = await ctx.sessionPersistence.open(id, 'read')
+    try {
+      expect((await reader.read()).events.map(event => event.type)).toEqual([
+        'turn/start', 'system/message', 'user/message', 'turn/end',
+        'turn/start', 'step/start', 'system/message', 'step/end', 'turn/end',
+      ])
+    } finally {
+      await reader.close()
+    }
   })
 
 })

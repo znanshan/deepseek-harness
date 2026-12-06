@@ -108,6 +108,7 @@ A successful `selectModel` response acknowledges the recorded Session selection 
 | Field | Default | Meaning |
 |---|---:|---|
 | `listWorkSliceMs` | `16` | Positive integral list-work time slice in milliseconds; checks occur between complete rows |
+| `reserveInitialSystemHeadPresets` | `[]` | Trusted preset ids that reserve the initial system head; blank Sessions follow the committed preset, not a request-supplied option |
 
 The generated [configuration catalog](../../../docs/config-catalog.md#deepseek-aidsh-api-session-controller) is the exhaustive source for accepted fields and their JSDoc.
 

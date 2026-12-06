@@ -3,6 +3,7 @@
 import { isDeepStrictEqual } from 'node:util'
 import { SessionFormatError, isSessionFormatJsonObject, sessionFormatCount } from '@deepseek-ai/dsh-session-format'
 import type { SessionFormatArtifact, SessionFormatEvent, SessionFormatJsonObject, SessionFormatJsonValue } from '@deepseek-ai/dsh-session-format'
+import { admitV4PreStepSystemHead } from './system-message.ts'
 
 const SURFACE_TYPES = new Set(['system/message', 'user/message', 'developer/message', 'assistant/message', 'tool/result'])
 const STEP_EVENT_TYPES = new Set(['system/message', 'developer/message', 'assistant/attempt'])
@@ -288,7 +289,11 @@ class Relationships {
   accept(event: SessionFormatEvent): void {
     if (!this.knownEventTypes.has(event.type) || !RELATIONSHIP_TYPES.has(event.type)) return
     const data = record(event.data, event.type)
-    if (STEP_EVENT_TYPES.has(event.type)) this.requireStep(event, data)
+    if (STEP_EVENT_TYPES.has(event.type)) {
+      const initialHead = event.type === 'system/message' && data['step'] === 0
+        && admitV4PreStepSystemHead(event, this.artifact.events.slice(0, event.seq))
+      if (!initialHead) this.requireStep(event, data)
+    }
     if (event.type.startsWith('turn/') && this.compaction !== undefined && !this.orphanCompactions.has(this.compaction.seq)) {
       throw new SessionFormatError(`${event.type} crosses an open compaction`)
     }

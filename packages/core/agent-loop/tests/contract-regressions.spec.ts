@@ -221,6 +221,41 @@ describe('abort during tool execution ends the turn', () => {
     expect(agent.inbox.nextTurn).toHaveLength(0)
   })
 
+  it('reserves the protected head before an original Human-only turn', async () => {
+    const adapter = new MockAdapter([textResponse('first real model response')])
+    const ctx = await harness(adapter)
+    onTestFinished(() => ctx.fiber.dispose())
+    const options = { provider: 'mock', model: 'mock', reserveInitialSystemHead: true }
+    const agent = await ctx.agentLoop.create(brandString<SessionId>('alpha4-human-first'), options)
+    const stop = ctx.on('agent/pre-step', ({ agent: subject, messages }, next) => {
+      if (subject !== agent) return next()
+      stop()
+      for (const message of messages) agent.session.append('user/message', message, { surfaceOp: 'append' })
+      return Promise.resolve({ kind: 'enter', messages: [] })
+    })
+    const firstIdle = waitForIdle(ctx, agent)
+    send(agent, 'original Human')
+    await firstIdle
+    expect(adapter.requests).toHaveLength(0)
+    const first = agent.session.snapshotEvents()
+    const human = first.find(event => event.type === 'user/message')
+    const head = first.find(event => event.type === 'system/message')
+    expect(human?.type).toBe('user/message')
+    expect(first.filter(event => event.type === 'step/start')).toHaveLength(0)
+    expect(head?.type === 'system/message' && head.data).toMatchObject({ turn: 1, step: 0, message: { content: [] } })
+    expect(agent.session.surface.nodes[0]).toBe(head?.seq)
+    expect(agent.session.deriveMessages().map(message => message.role)).toEqual(['user'])
+    const secondIdle = waitForIdle(ctx, agent)
+    send(agent, 'later presentation')
+    await secondIdle
+    const after = agent.session.snapshotEvents()
+    expect(adapter.requests).toHaveLength(1)
+    expect(after.filter(event => event.type === 'step/start')).toHaveLength(1)
+    expect(after.find(event => event.type === 'user/message')?.data).toEqual(human?.data)
+    expect(after.filter(event => event.type === 'system/message')).toHaveLength(2)
+    expect(agent.session.deriveMessages().map(message => message.role)).toEqual(['system', 'user', 'user', 'assistant'])
+  })
+
   it('parks result context finalized after disposal cancellation without opening another turn', async () => {
     const adapter = new MockAdapter([toolCallResponse('c1', 'waiter', {})])
     const ctx = await harness(adapter)

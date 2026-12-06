@@ -38,6 +38,8 @@ export interface AgentOptions {
   reasoningEffort?: ReasoningEffortId | undefined
   /** Maximum output tokens for each conversation-model request. */
   maxTokens?: number
+  /** Reserve an empty protected system head before first-turn pre-step consumers publish a Human-only turn. */
+  reserveInitialSystemHead?: boolean
 }
 
 /** Options for {@link Agent.cancel}. */
