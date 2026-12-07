@@ -517,6 +517,7 @@ describe('provider reports', () => {
     onTestFinished(() => { warn.mockRestore() })
     const persistence = new SqliteSessionPersistence(ctx, ctx, { root: directory }, {
       hasStoredJsonl: async () => false, list: async () => [], stat: async () => undefined,
+      open: async () => { throw new Error('unexpected legacy open') },
       prepare: async () => { throw new Error('no legacy history') },
     })
     const warnings = () => warn.mock.calls.map(([message]) => String(message))

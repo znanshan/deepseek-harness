@@ -171,6 +171,7 @@ describe('plugin configuration', () => {
     onTestFinished(async () => { await ctx.fiber.dispose(); await rm(root, { recursive: true, force: true }) })
     const provider = new SqliteSessionPersistence(ctx, ctx, { root }, {
       hasStoredJsonl: async () => false, list: async () => [], stat: async () => undefined,
+      open: async () => { throw new Error('unexpected legacy open') },
       prepare: async () => { throw new Error('no legacy history') },
     })
     const writer = await provider.create(header)

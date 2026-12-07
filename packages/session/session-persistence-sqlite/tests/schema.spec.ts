@@ -444,6 +444,7 @@ describe('frame layout conversion', () => {
     try { writeFrameLayout(seeded) } finally { seeded.close() }
     const persistence = new SqliteSessionPersistence(ctx, ctx, { root }, {
       hasStoredJsonl: async () => false, list: async () => [], stat: async () => undefined,
+      open: async () => { throw new Error('unexpected legacy open') },
       prepare: async () => { throw new Error('no legacy history') },
     })
     await persistence.start()
@@ -690,6 +691,7 @@ describe('frame layout conversion', () => {
     } finally { seeded.close() }
     const persistence = new SqliteSessionPersistence(ctx, ctx, { root }, {
       hasStoredJsonl: async () => false, list: async () => [], stat: async () => undefined,
+      open: async () => { throw new Error('unexpected legacy open') },
       prepare: async () => { throw new Error('no legacy history') },
     })
     await persistence.start()

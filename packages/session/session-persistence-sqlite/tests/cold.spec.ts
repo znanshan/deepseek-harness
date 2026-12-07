@@ -1072,6 +1072,7 @@ it('covers SqliteSessionPersistence default 30-day archiving, warning logs, and 
 
   const persistence = new SqliteSessionPersistence(ctx, ctx, { root, coldAfterDays: 0 }, {
     hasStoredJsonl: async () => false, list: async () => [], stat: async () => undefined,
+    open: async () => { throw new Error('unexpected legacy open') },
     prepare: async () => { throw new Error('no legacy history') },
   })
   await persistence.start()
@@ -1089,6 +1090,7 @@ it('covers SqliteSessionPersistence default 30-day archiving, warning logs, and 
   const warn2 = vi.spyOn(ctx2.logger, 'warn').mockImplementation(() => {})
   const persistence2 = new SqliteSessionPersistence(ctx2, ctx2, { root }, {
     hasStoredJsonl: async () => false, list: async () => [], stat: async () => undefined,
+    open: async () => { throw new Error('unexpected legacy open') },
     prepare: async () => { throw new Error('no legacy history') },
   })
   await persistence2.start()

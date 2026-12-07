@@ -57,6 +57,7 @@ class Adapter extends SqliteSessionPersistence {
   constructor(ctx: Context, root: string) {
     super(ctx, ctx, { root }, {
       async prepare() { throw new Error('legacy preparation') },
+      async open() { throw new Error('unexpected legacy open') },
       async stat() { return undefined },
       async list() { return [] },
       async hasStoredJsonl() { return false },
