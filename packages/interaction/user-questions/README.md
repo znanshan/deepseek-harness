@@ -36,6 +36,8 @@ While the tool call is open, the only answer path is that request; a browser tha
 
 A non-owner Remote `answer` rechecks the current `userQuestions/answer` grant on the exact Session after Agent lookup. A policy that uses call or effect qualification must also admit the native observation `{ kind: 'user-question-answer', session, callId, question }` of the continued call before any reply is queued. Revocation, cancellation, an unavailable access service or a refused effect fails with `remote-access/denied`; a refusal does not reserve the reply. Unqualified grants and local owner calls retain their existing behavior. This admission does not grant Session reads, foreground event delivery or human identity.
 
+An accepted non-owner Remote reply records the authenticated Peer principal in the optional `user-question-reply.principal` source field of its ordinary user message. It is caller attribution, not an approval or a grant, and is never supplied by answer arguments. Local owner and trusted in-process replies omit the field; a historical reply without it establishes no individual identity. The original question and answer content, Inbox admission, and settlement retain their existing owners.
+
 <a id="role"></a>
 ## Role
 

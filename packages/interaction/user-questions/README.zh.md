@@ -36,6 +36,8 @@ kind: "package-reference"
 
 非 owner 的 Remote `answer` 在 Agent lookup 后重新核验准确 Session 上当前的 `userQuestions/answer` grant。采用调用或效果资格核验的 policy 必须在任何回复入队前，进一步准入该 continued call 的原生观测 `{ kind: 'user-question-answer', session, callId, question }`。撤权、取消、访问控制服务不可用或效果拒绝均以 `remote-access/denied` 失败；拒绝不会预留回复。无需额外资格核验的 grant 与本地 owner 调用保留既有行为。此准入不授予 Session 读取、前台事件交付或真人身份。
 
+已接纳的非 owner Remote 回复在其普通 user message 的来源可选字段 `user-question-reply.principal` 中记录已认证 Peer 的主体。这是调用者归责，不是审批或授权，绝不由回答参数提供。本地 owner 与受信进程内回复省略此字段；没有该字段的历史回复不证明任何个人身份。原问题与回答内容、Inbox 接纳及结算仍由原 owner 负责。
+
 <a id="role"></a>
 ## 职责
 

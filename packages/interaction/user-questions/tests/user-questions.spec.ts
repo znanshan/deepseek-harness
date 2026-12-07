@@ -715,7 +715,7 @@ describe('late replies', () => {
     }, { surfaceOp: 'append' })
   }
 
-  it('qualifies the exact continued answer at the effect and leaves a refused reply retryable', async () => {
+  it('qualifies the exact continued answer at the effect and records the authenticated remote principal', async () => {
     const ctx = await timedContext()
     onTestFinished(() => ctx.fiber.dispose())
     await ctx.plugin(RemoteAccessService)
@@ -763,6 +763,12 @@ describe('late replies', () => {
     ctx.remoteAccess.invalidate(principal)
     expect(remote.answer(agent, timedCallId, batch)).toBe(true)
     expect(agent.steer).toHaveBeenCalledOnce()
+    const steered = agent.steer.mock.calls[0]![0]
+    expect(steered.source).toEqual({ kind: 'user-question-reply', callId: timedCallId, outcome: 'answered', principal })
+    agent.session.append('agent/inbox/spliced', { target: 'next-step', start: 0, inserted: [steered] })
+    agent.session.append('user/message', steered, { surfaceOp: 'append' })
+    expect(agent.session.snapshotEvents().find(event => event.type === 'user/message' && event.data.id === steered.id)?.data).toEqual(steered)
+    expect(remote.answer(agent, timedCallId, batch)).toBe(false)
   })
 
   it('steers an answer into a continued question and closes it once the reply is admitted', async () => {

@@ -242,6 +242,7 @@ export class UserQuestionService extends TypertRemoteService {
    */
   @Remote
   answer(agent: Agent, callId: ToolCallId, answer: AskUserQuestionAnswer): boolean {
+    const principal = principalOf(this.ctx.invocation)
     const admit = this.bindAnswerAdmission(agent, callId, answer)
     this.assertLiveRoot(agent)
     // The projection identifies the timed asks still answerable; an approval
@@ -258,7 +259,7 @@ export class UserQuestionService extends TypertRemoteService {
     }
     validateAnswer(question.questions, answer)
     const message = createUserMessage({
-      source: { kind: 'user-question-reply', callId, outcome: 'answered' },
+      source: { kind: 'user-question-reply', callId, outcome: 'answered', ...(principal === undefined ? {} : { principal }) },
       content: [{
         type: 'text',
         text: JSON.stringify({

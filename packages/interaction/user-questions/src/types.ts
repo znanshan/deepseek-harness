@@ -5,6 +5,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent/types'
 import type { ToolCallId } from '@deepseek-ai/dsh-llm/types'
 import type {} from '@deepseek-ai/dsh-session/types'
 import type {} from '@deepseek-ai/dsh-session-projection/types'
+import type { Principal } from '@deepseek-ai/dsh-typert-protocol'
 
 /** One selectable answer offered to the user. */
 export interface AskUserQuestionOption {
@@ -128,10 +129,12 @@ declare module '@deepseek-ai/dsh-llm' {
      * agent by `dsh-user-questions` as an answer batch. Closing a question
      * panel persists no reply. Readers preserve this message without the
      * producer; only the `userQuestions` projection reads the kind to close
-     * the question and record its answers.
+     * the question and record its answers. A non-owner Remote reply records
+     * its authenticated caller; an absent principal establishes no
+     * individual identity (including historical replies).
      * @persistenceAttribution
      */
-    'user-question-reply': { kind: 'user-question-reply'; callId: ToolCallId; outcome: 'answered' }
+    'user-question-reply': { kind: 'user-question-reply'; callId: ToolCallId; outcome: 'answered'; principal?: Principal }
   }
 }
 
