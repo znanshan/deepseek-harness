@@ -52,7 +52,7 @@ changes:
 <a id="verification"></a>
 ## 验证
 
-Win32 Node v24.22.3：父修订 f576e064 实际编译 Gateway 探针在效果准入通过时复现 principal 缺失（exit 1）；后继源码六文件 166 项通过，定向 TypeScript 编译通过。独立父修订持久预览确认八个既有 requestProof 可选路径，后继预览额外确认四个 principal 路径。父修订原生 JSONL Writer 与独立 Reader 进程在 none、zstd 下往返四种 source，物理 SHA 不变，未装配 UserQuestions 生产者。
+Win32 Node v24.22.3：前一候选的实际编译 Gateway 探针在效果准入通过时复现 principal 缺失（exit 1）；后继源码六文件 166 项通过，定向 TypeScript 编译通过。独立父修订持久预览确认八个既有 requestProof 可选路径，后继预览额外确认四个 principal 路径。旧、新原生 JSONL Writer 与独立 Reader 在 none、zstd 下双向往返四种 source，16 份读取历史的事件与物理 SHA 全部不变，未装配 UserQuestions 生产者。后继实际编译 Gateway 探针记录准确 principal，两个被拒绝效果仍均未入队。
 
 <a id="dev-note"></a>
 ## 开发备注

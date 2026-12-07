@@ -52,7 +52,7 @@ All additions are optional producer attribution in the existing V4 source slots.
 <a id="verification"></a>
 ## Verification
 
-On Win32 Node v24.22.3, the parent f576e064 compiled Gateway probe reproduced missing principal while its effect checks passed (exit 1). The successor source regression passed all 166 tests in six files; targeted TypeScript build passed. The independent parent persistence preview identified eight pre-existing optional requestProof paths; the successor preview additionally identified four principal paths. Native parent JSONL writers and separate reader processes round-tripped four source variants under both none and zstd, with byte SHA unchanged and no UserQuestions producer installed.
+On Win32 Node v24.22.3, the preceding candidate's compiled Gateway probe reproduced missing principal while its effect checks passed (exit 1). The successor source regression passed all 166 tests in six files; targeted TypeScript build passed. The independent parent persistence preview identified eight pre-existing optional requestProof paths; the successor preview additionally identified four principal paths. Actual old and new native JSONL writers and independent readers round-tripped four source variants in both directions under none and zstd; all 16 read histories retained their exact bytes and event contents without a UserQuestions producer. The compiled Gateway regression then recorded the expected principal while both refused effects still queued nothing.
 
 <a id="dev-note"></a>
 ## Dev Note
