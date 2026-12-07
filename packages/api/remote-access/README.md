@@ -46,7 +46,7 @@ A trusted Host effect owner outside Gateway can use `admitObservedCall(peer, cal
 
 `session/attachment` is additionally restricted by the Session Controller to an exact image occurrence in the admitted Session. The global attachment store is not itself a per-Session grant. See [Session Controller](../session-controller/README.md).
 
-When `bindings()`, a condition, or `explain()` throws, the decision is refused with `policy-failed`; in a snapshot, a throwing `bindings()` leaves the principal no grant and a throwing condition excludes its action. A faulty rule therefore never breaks the shared `$events` source, the snapshot stream, or page rendering. The service logger reports the first failure of each policy after each `invalidate()` and each policy registration or removal; later failures of that policy stay silent until then.
+When `bindings()`, a condition, or `explain()` throws, or a synchronous condition returns a Promise, thenable, or malformed decision, the decision is refused with `policy-failed`. In a snapshot, a throwing `bindings()` leaves the principal no grant and a failed condition excludes its action. A faulty rule therefore never breaks the shared `$events` source, the snapshot stream, or page rendering. The service logger reports the first failure of each policy after each `invalidate()` and each policy registration or removal; later failures of that policy stay silent until then.
 
 A forwarded event is decided as the action `event:<name>` on the resources its forwarding entry's readers name, or on `global` when the entry declares none, and reaches a non-owner whole or not at all; its payload is never trimmed. An event carries every resource it declares, so a reader that returns `undefined` makes the event's resources invalid, and the Gateway delivers it to no non-owner without asking `decide()`. An event names at most one resource, so collection changes travel on follow streams (`session/follow`, `session/control`, `workspace/follow`), whose methods decide each item inline through `allows()`.
 
@@ -56,7 +56,7 @@ The service adds a `global` row named `REMOTE_ACCESS_SNAPSHOT_KEY` (`__DSH_REMOT
 |---|---|
 | `resource-invalid` | Given by the Gateway before `decide()`: a resource reader threw or returned an empty list, or a resource id, including a Context identity, is not a non-empty string. |
 | `no-allow` | The principal kind has no policy, or no binding allows the action on some resource and neither a condition nor `explain()` names a reason. |
-| `policy-failed` | `bindings()`, a condition, or `explain()` threw; the failure is logged as described above. |
+| `policy-failed` | `bindings()`, a condition, or `explain()` threw, or a condition returned an invalid synchronous decision; the failure is logged as described above. |
 | condition or `explain()` reason | On the first resource no binding allows, the first refusing condition of a matching binding names the reason; without one, `explain(request)` does. |
 
 Snapshot grants list, per resource the principal's bindings name, the sorted endpoint actions of those bindings' roles that `decide()` allows there without call arguments, so the snapshot agrees with `decide()` for the same principal, action, and resource; a resource with no such action gets no grant, and the stream pushes `remove` once its allowed set becomes empty. `event:` actions never enter the snapshot. Snapshots are recomputed only after `invalidate()` and policy registration or removal.

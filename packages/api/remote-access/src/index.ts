@@ -218,6 +218,7 @@ export class RemoteAccessService extends TypertRemoteService {
    *   no policy, the first refusing condition's reason on the first resource
    *   no binding allows, else `explain()`'s reason, else `no-allow`;
    *   `policy-failed` when `bindings()`, a condition, or `explain()` throws,
+   *   or a condition returns an invalid synchronous decision,
    *   logged once per policy until the next `invalidate()`. The Gateway
    *   throws `remote-access/denied` for a denied call and drops a denied event.
    */
@@ -475,15 +476,26 @@ export class RemoteAccessService extends TypertRemoteService {
     for (const binding of bindings) {
       if (!sameResource(binding.resource, resource) || !binding.role.actions.includes(action)) continue
       if (binding.condition === undefined) return ALLOWED
-      let decision: RemoteAccessDecision
       try {
-        decision = binding.condition(args === undefined ? { action, resource } : { action, resource, args })
+        const decision: unknown = binding.condition(args === undefined ? { action, resource } : { action, resource, args })
+        if (decision instanceof Promise) {
+          // The invalid callback is reported synchronously; contain its later rejection.
+          void decision.catch(() => {})
+          throw new TypeError('remote access: invalid synchronous condition')
+        }
+        if (typeof decision !== 'object' || decision === null || !('kind' in decision)
+          || ('then' in decision && typeof decision.then === 'function')) {
+          throw new TypeError('remote access: invalid synchronous condition')
+        }
+        if (decision.kind === 'allow') return ALLOWED
+        if (decision.kind !== 'deny' || !('reason' in decision) || typeof decision.reason !== 'string') {
+          throw new TypeError('remote access: invalid synchronous condition')
+        }
+        refusal ??= { kind: 'deny', reason: decision.reason }
       } catch (error) {
         this.report(entry, `evaluate a condition for ${action}`, error)
         return FAILED
       }
-      if (decision.kind === 'allow') return ALLOWED
-      refusal ??= decision
     }
     return { kind: 'refuse', refusal }
   }

@@ -48,7 +48,8 @@ export type RemoteAccessDecision =
  *   types with lookup parameters as wire identities; `args` is absent for
  *   events, snapshots, and list filtering, where the condition answers for
  *   the action alone.
- * @returns allow, or deny with the reason a refused call reports.
+ * @returns allow, or deny with the reason a refused call reports. A Promise,
+ *   thenable, or malformed decision is refused with `policy-failed`.
  */
 export type RemoteAccessCondition<K extends RemoteAccessResourceKind> = (request: {
   readonly action: RemoteAccessAction

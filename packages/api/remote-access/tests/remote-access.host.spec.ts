@@ -171,6 +171,38 @@ function abortListenerCalls(spy: SpiedListenerMethod): number {
 }
 
 describe('RemoteAccessService registrations', () => {
+  it.each([
+    ['async allow', async () => ({ kind: 'allow' })],
+    ['async deny', async () => ({ kind: 'deny', reason: 'paused' })],
+    ['async rejection', async () => { throw new Error('invalid async condition') }],
+    ['unknown decision', () => ({ kind: 'invalid' })],
+    ['missing reason', () => ({ kind: 'deny' })],
+    ['null', () => null],
+    ['thenable with allow tag', () => ({ kind: 'allow', then: () => {} })],
+  ] as const)('refuses an invalid synchronous condition (%s) before qualification or dispatch', async (_name, invalid) => {
+    const { ctx, access } = await setup()
+    vi.spyOn(ctx.logger, 'warn').mockImplementation(() => {})
+    const qualifyCall = vi.fn(async () => ({ kind: 'deny' as const, reason: 'preflight' }))
+    const qualifyObserved = vi.fn(() => ({ kind: 'allow' as const }))
+    // @ts-expect-error Deliberately exercise an invalid JavaScript policy callback.
+    const condition: RemoteAccessCondition<'global'> = invalid
+    access.registerPolicy('test-guest', {
+      bindings: () => [{ role: READER, resource: GLOBAL, condition }],
+      qualifyCall, qualifyObserved,
+    })
+    const request = ask(GUEST, 'notes/read', GLOBAL)
+    const refusal = { kind: 'deny', reason: 'policy-failed' }
+    expect.soft(access.decide(request)).toEqual(refusal)
+    await expect.soft(access.admitCall(request, NEVER)).resolves.toEqual(refusal)
+    await expect.soft(call(ctx, GUEST, 'read')).rejects.toMatchObject({
+      code: 'remote-access/denied', details: { reason: 'policy-failed' },
+    })
+    await expect.soft(access.admitObservedCall(new Peer(ctx, { principal: GUEST }), request, NEVER)).resolves.toBeUndefined()
+    expect(access.snapshotFor(GUEST)).toEqual({ type: 'baseline', owner: false, grants: [] })
+    expect(qualifyCall).not.toHaveBeenCalled()
+    expect(qualifyObserved).not.toHaveBeenCalled()
+  })
+
   it('binds an explicit observed call to the authenticated Peer and one policy generation', async () => {
     const { ctx, access } = await setup()
     const peer = new Peer(ctx, { principal: GUEST })
