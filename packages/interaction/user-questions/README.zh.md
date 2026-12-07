@@ -34,6 +34,8 @@ kind: "package-reference"
 
 工具调用开放期间，唯一的回答路径就是这条请求；重新连接的浏览器会再次收到它，仍可完成。调用返回 pending 之后，或拥有它的进程结束之后，问题进入 `continued`：`answer` Remote 方法把回复作为 `user-question-reply` 消息 steer 给 agent。没有任何 Remote 方法会放弃问题——Client 收起面板时不发送任何内容，因此该调用在收到回答前一直可回答。回答已关闭的会话时先恢复其根 agent。两条路径都不会为已结束的工具调用伪造结果。
 
+非 owner 的 Remote `answer` 在 Agent lookup 后重新核验准确 Session 上当前的 `userQuestions/answer` grant。采用调用或效果资格核验的 policy 必须在任何回复入队前，进一步准入该 continued call 的原生观测 `{ kind: 'user-question-answer', session, callId, question }`。撤权、取消、访问控制服务不可用或效果拒绝均以 `remote-access/denied` 失败；拒绝不会预留回复。无需额外资格核验的 grant 与本地 owner 调用保留既有行为。此准入不授予 Session 读取、前台事件交付或真人身份。
+
 <a id="role"></a>
 ## 职责
 

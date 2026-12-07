@@ -1,6 +1,8 @@
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import AgentRegistry, { agentEvents, type Agent } from '@deepseek-ai/dsh-agent'
+import RemoteAccessService from '@deepseek-ai/dsh-api-remote-access'
+import type { PeerId, RemoteInvocation } from '@deepseek-ai/dsh-typert-protocol'
 import UserQuestionService, {
   TIMED_WAIT_PARAMETER,
   UserQuestionError,
@@ -15,6 +17,12 @@ import type { Session as SessionInterface } from '@deepseek-ai/dsh-session'
 import { createUnpublishedSession, MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
 import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
+
+declare module '@deepseek-ai/dsh-typert-protocol' {
+  interface PrincipalMap {
+    'question-test-guest': { readonly kind: 'question-test-guest'; readonly id: string }
+  }
+}
 
 /** A fresh Memory-backed provider owned by the calling test. */
 async function memoryFixtureContext(): Promise<Context> {
@@ -706,6 +714,56 @@ describe('late replies', () => {
       }),
     }, { surfaceOp: 'append' })
   }
+
+  it('qualifies the exact continued answer at the effect and leaves a refused reply retryable', async () => {
+    const ctx = await timedContext()
+    onTestFinished(() => ctx.fiber.dispose())
+    await ctx.plugin(RemoteAccessService)
+    const agent = await liveAgent('late-remote-answer')
+    ctx.agents.enter(agent)
+    askInLog(agent, timedCallId)
+    continueInLog(agent, timedCallId)
+    const batch = { answers: [{ id: 'scope', selected: ['Tool only'] }] }
+    const principal = { kind: 'question-test-guest', id: 'reader' } as const
+    const args = { agentId: agent.id, callId: timedCallId, answer: batch }
+    const signal = new AbortController()
+    const invocation: RemoteInvocation = {
+      request: { namespace: 'userQuestions', method: 'answer', args },
+      service: 'userQuestions',
+      peer: { id: brandString<PeerId>('question-peer'), ctx, principal, signal: signal.signal,
+        interactions: 'answer', dispose: async () => { signal.abort() } },
+      signal: signal.signal,
+      uplink: <In>(): AsyncIterable<In> => ({ [Symbol.asyncIterator]: () => ({ next: async () => ({ done: true, value: undefined }) }) }),
+    }
+    let granted = true
+    let effectAllowed = false
+    const qualifyObserved = vi.fn(() => effectAllowed ? { kind: 'allow' as const } : { kind: 'deny' as const, reason: 'effect-refused' })
+    ctx.remoteAccess.registerPolicy(principal.kind, {
+      bindings: subject => granted && subject.id === principal.id ? [{
+        resource: { kind: 'session', id: agent.id },
+        role: { name: 'question-test', resource: 'session', actions: ['userQuestions/answer'] },
+      }] : [],
+      qualifyCall: async () => ({ kind: 'allow' }),
+      qualifyObserved,
+    })
+    const remote = ctx.extend({ invocation }).userQuestions
+    expect(() => remote.answer(agent, timedCallId, batch)).toThrow(expect.objectContaining({ code: 'remote-access/denied' }))
+    expect(agent.steer).not.toHaveBeenCalled()
+    expect(qualifyObserved).toHaveBeenCalledWith(
+      { principal, action: 'userQuestions/answer', resources: [{ kind: 'session', id: agent.id }], args },
+      expect.objectContaining({ kind: 'user-question-answer', session: agent.session, callId: timedCallId,
+        question: { callId: timedCallId, questions: timedQuestions, state: 'continued' } }),
+    )
+    granted = false
+    effectAllowed = true
+    ctx.remoteAccess.invalidate(principal)
+    expect(() => remote.answer(agent, timedCallId, batch)).toThrow(expect.objectContaining({ code: 'remote-access/denied' }))
+    expect(agent.steer).not.toHaveBeenCalled()
+    granted = true
+    ctx.remoteAccess.invalidate(principal)
+    expect(remote.answer(agent, timedCallId, batch)).toBe(true)
+    expect(agent.steer).toHaveBeenCalledOnce()
+  })
 
   it('steers an answer into a continued question and closes it once the reply is admitted', async () => {
     const ctx = await timedContext()

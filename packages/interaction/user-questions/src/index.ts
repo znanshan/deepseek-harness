@@ -7,12 +7,13 @@
  * @module @deepseek-ai/dsh-user-questions
  */
 
-import { Context, Service } from '@deepseek-ai/cordis'
+import { Context, Service, symbols } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-agent'
+import type {} from '@deepseek-ai/dsh-api-remote-access'
 import { createUserMessage, HarnessError, type MessageId, type ToolCallId, type UserMessage } from '@deepseek-ai/dsh-llm'
 import type { Session } from '@deepseek-ai/dsh-session'
 import { scopeTarget } from '@deepseek-ai/dsh-scope'
-import { Remote, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
+import { principalOf, Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { ProjectionHandle } from '@deepseek-ai/dsh-session-projection'
 import z from '@deepseek-ai/schemastery'
@@ -174,6 +175,38 @@ export class UserQuestionService extends TypertRemoteService {
     return this.userQuestionProjectionHandle?.stateOf(agent.session).questions.active.filter(question => question.state === 'continued') ?? []
   }
 
+  private bindAnswerAdmission(agent: Agent, callId: ToolCallId, answer: AskUserQuestionAnswer):
+  ((question: PendingUserQuestion) => void) | undefined {
+    const invocation = this.ctx.invocation
+    const principal = principalOf(invocation)
+    if (principal === undefined) return undefined
+    const action = 'userQuestions/answer' as const
+    const denied = () => new RemoteError('remote-access/denied', 'Question answer is unavailable', { action, reason: 'no-allow' })
+    const access = this.ctx.get('remoteAccess')
+    if (invocation === undefined || access === undefined
+      || invocation.request.namespace !== 'userQuestions' || invocation.request.method !== 'answer') throw denied()
+    const resource = { kind: 'session' as const, id: agent.id }
+    const args = { agentId: agent.id, callId, answer }
+    const accessIdentity = Reflect.get(access, symbols.original) ?? access
+    const current = (): boolean => {
+      const service = this.ctx.get('remoteAccess')
+      return !invocation.signal.aborted && !invocation.peer.signal.aborted
+        && service !== undefined && (Reflect.get(service, symbols.original) ?? service) === accessIdentity
+        && this.ctx.get('agents')?.get(agent.id) === agent && agent.session.header.origin !== 'subagent'
+    }
+    const allowed = (): boolean => current() && access.decide({ principal, action, resources: [resource], args }).kind === 'allow' && current()
+    // Gateway admission precedes asynchronous lookup; it cannot authorize this later effect.
+    if (!allowed()) throw denied()
+    const admit = access.bindObservedAdmission(resource, args, invocation.signal)
+    return (question) => {
+      if (!allowed()
+        || (admit === undefined && access.bindObservedAdmission(resource, args, invocation.signal) !== undefined)
+        || (admit !== undefined && !admit({ kind: 'user-question-answer', session: agent.session, callId, question }))
+        || !allowed()
+        || this.continued(agent).find(item => item.callId === callId) !== question) throw denied()
+    }
+  }
+
   /**
    * Answer a continued question. The reply is steered into the agent as a
    * user message whose source names the call; that message is also the
@@ -201,18 +234,22 @@ export class UserQuestionService extends TypertRemoteService {
    *   lists no such continued call, or its composition carries no Session
    *   projections); an accepted reply stays queued until the agent admits its
    *   user message.
+   * @throws {RemoteError} `remote-access/denied` when a non-owner no longer
+   * holds the action or its policy refuses the exact continued question.
    * @throws {UserQuestionError} `BAD_ANSWER` when the batch does not match the
    *   original questions and offered choices, or `REPLY_QUEUED` when a reply is
    *   already waiting for admission.
    */
   @Remote
   answer(agent: Agent, callId: ToolCallId, answer: AskUserQuestionAnswer): boolean {
+    const admit = this.bindAnswerAdmission(agent, callId, answer)
     this.assertLiveRoot(agent)
-    // The projection is the authorization: its `continued` entries are exactly the
-    // timed asks still answerable, and an approval ask never enters it. Reading the
+    // The projection identifies the timed asks still answerable; an approval
+    // ask never enters it. Reading the
     // fold directly also keeps this method off any answerer a viewer could install.
     const question = this.continued(agent).find(item => item.callId === callId)
     if (question === undefined) return false
+    admit?.(question)
     const queued = this.queuedReplies.get(agent.session)
     const matches = (message: UserMessage): boolean =>
       message.source.kind === 'user-question-reply' && message.source.callId === callId

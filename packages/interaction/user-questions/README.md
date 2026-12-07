@@ -34,6 +34,8 @@ When a request carries an agent, `ask()` authenticates its exact identity throug
 
 While the tool call is open, the only answer path is that request; a browser that reconnects receives it again and can still complete it. Once the call has returned pending, or the process that owned it ended, the question is `continued`: the `answer` Remote method steers the reply into the agent as a `user-question-reply` message. No Remote method abandons a question — a Client that puts its panel away sends nothing, so the call stays answerable until an answer arrives. Answering a closed Session resumes its root agent first. Neither path fabricates a result for the finished tool call.
 
+A non-owner Remote `answer` rechecks the current `userQuestions/answer` grant on the exact Session after Agent lookup. A policy that uses call or effect qualification must also admit the native observation `{ kind: 'user-question-answer', session, callId, question }` of the continued call before any reply is queued. Revocation, cancellation, an unavailable access service or a refused effect fails with `remote-access/denied`; a refusal does not reserve the reply. Unqualified grants and local owner calls retain their existing behavior. This admission does not grant Session reads, foreground event delivery or human identity.
+
 <a id="role"></a>
 ## Role
 
