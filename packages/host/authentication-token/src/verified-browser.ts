@@ -1,6 +1,6 @@
 /** Optional verified-browser authentication provider. The default Token plugin is not mounted in this profile. */
 import { randomUUID } from 'node:crypto'
-import type { Context } from '@deepseek-ai/cordis'
+import { symbols, type Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import type {} from '@deepseek-ai/dsh-app-boot'
 import type {} from '@deepseek-ai/dsh-cmdline'
@@ -18,6 +18,12 @@ export const inject = ['connection', 'connection.authentication', 'credentials',
 export interface Config {
   /** Absolute signed browser lease lifetime, in days. */
   cookieMaxAgeDays: number
+}
+
+function originalOf(value: object | undefined): unknown {
+  if (value === undefined) return undefined
+  const original: unknown = Reflect.get(value, symbols.original)
+  return original ?? value
 }
 export const Config: z<Config> = z.object({
   cookieMaxAgeDays: z.natural().min(1).default(30),
@@ -82,9 +88,10 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
   let peer: PeerScope | undefined
   let lease: string | undefined
   const origin = (): string | undefined =>
-    ctx.get('webServer') === server && server.host === '127.0.0.1' && server.protocol === 'http:' && server.port > 0
+    originalOf(ctx.get('webServer')) === originalOf(server) && server.host === '127.0.0.1' && server.protocol === 'http:' && server.port > 0
       ? 'http://localhost:' + String(server.port) : undefined
   const active = (): boolean => committed && !owner.isSealed
+    && originalOf(ctx.get('appReady')) === originalOf(ready)
     && ctx.get('profileContext') === profile && profile?.verifiedBrowserPrincipal === principal
   const audience = (request: ConnectionTrustRequest, expected: string): boolean =>
     header(request, 'host') === new URL(expected).host
@@ -111,7 +118,10 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     principal,
     async beginVerifiedBrowserEnrollment() {
       const expected = selectedOrigin()
-      return expected === undefined ? undefined : owner.beginEnrollment(expected)
+      if (expected === undefined) return undefined
+      const ticket = await owner.beginEnrollment(expected)
+      if (selectedOrigin() !== expected) { seal(); return undefined }
+      return ticket
     },
     async completeVerifiedBrowserEnrollment(proof: unknown) {
       const expected = selectedOrigin()
@@ -119,7 +129,10 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     },
     async beginVerifiedBrowserAuthentication() {
       const expected = selectedOrigin()
-      return expected === undefined ? undefined : owner.beginAuthentication(expected)
+      if (expected === undefined) return undefined
+      const ticket = await owner.beginAuthentication(expected)
+      if (selectedOrigin() !== expected) { seal(); return undefined }
+      return ticket
     },
     async completeVerifiedBrowser(request: ConnectionIndexRequest, response: ConnectionIndexResponse, proof: unknown) {
       const expected = selectedOrigin()

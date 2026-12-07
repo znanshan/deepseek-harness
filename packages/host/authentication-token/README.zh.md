@@ -33,6 +33,8 @@ kind: "package-reference"
 
 在 WebApp runtime 上配置 `printUrl` 与 `openBrowser`，而非本插件。不发布启动入口时，认证仍然可用。
 
+对于独立核定的本地可信浏览器启动，挂载可选入口 `@deepseek-ai/dsh-host-authentication-token/verified-browser` 替代 Token。可信启动器选择不同于安装 carrier 的不可变非 owner `profileContext.verifiedBrowserPrincipal`；选择既不是认证也不是授权。该 Provider 要求 127.0.0.1 的 HTTP 回环监听器，以精确 localhost origin 进行 WebAuthn，仅在 AppReady 后向受信进程内调用者开放登记和认证操作。可信启动拒绝默认 Token 激活；可选入口不贡献启动 URL 或 /connect 交换。宿主应用负责登记、登录呈现与本地操作者授权。
+
 携带启动 Token query 的根路径请求由原 Token 交换处理：成功的 `GET /` 返回303、写入 Cookie，并重定向到 `./`；无效凭据返回401。其他路径的请求交给其路由 owner。WebApp 就绪后收集入口时，本插件向传入的基地址追加进程 Token，同时保留 authority、路径与其他 query 字段。贡献的入口允许自动打开。Token 不读取 WebApp 服务，也不拥有打印、就绪判断或原生浏览器打开器。
 
 浏览器会把同一 hostname 的 Cookie 发给每个 port，因此该 hostname 下所有已登录 authority 的 Cookie 会出现在同一个 `Cookie` 请求头中。成功的根路径交换因此还会让请求携带的其他 authority 的 Cookie 过期，只保留声明的签发时间最新的 16 个。它只选取符合生成格式的名称，并在不验证签名的情况下读取签发时间，因为其他 Harness home 使用不同的密钥签名。`/connect` 交换不让任何 Cookie 过期。
@@ -56,6 +58,8 @@ kind: "package-reference"
 该路由旁的 `webserver/upgrade` 监听器委派非 mux 路径，并在 `/api/remote.mux` 上按 `apiPeers.get(peer.id) === peer` 识别自己拥有的 API Peer；浏览器共享 Peer 与其他 Provider 调用 `next()` 委派。此监听器位于路由准入后、协议处理前。Socket 关闭、错误及 upgrade 失败时，在异步释放前撤销 API 凭据。Peer 释放也会关闭其 Socket。清理幂等；Web 接线作用域移除监听器、撤销自己的 API 凭据、仅销毁自己拥有的 API Socket，并等待 Socket 关闭与 Peer 清理。迟到的中间件不能恢复已撤销的 Peer。同步 `webserver/entry-url` 监听器贡献带签名的 URL；事件和入口类型由 WebServer 声明，无需依赖 WebApp bundle。
 
 原启动 Token 寿命与 Cookie 算法保留在内部 [BrowserAuth 实现](src/browser-auth.ts)。[插件入口](src/index.ts)负责 Connection、ConnectionAuthentication 与 WebServer 接线，[内部类型](src/types.ts)描述签发器使用的 HTTP 操作。
+
+[可信浏览器入口](src/verified-browser.ts) 向 ConnectionAuthentication 注册独立验证器。[凭据验证器](src/verified-browser-credentials.ts) 通过既有 Credentials 事务，将原登记及断言计数更新绑定所选主体、localhost RP 与 challenge。成功的可信断言为进程内 lease 与唯一非 owner Peer 签发绑定 authority 的 v3 Cookie。轮换拒绝旧 lease 而不取消已接纳工作；Gateway 在每条新逻辑流上复核当前准入。重载、封闭或撤销阻断后续准入。持久撤销经 Credentials 删除原登记，失败不得报称持久删除成功。本包不提供资源策略、人类登记授权或 Remote grant。
 
 </details>
 
