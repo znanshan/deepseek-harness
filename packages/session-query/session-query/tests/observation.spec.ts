@@ -171,6 +171,29 @@ describe('SessionObservationReader live path', () => {
     await ctx.fiber.dispose()
   })
 
+  it('refuses to cache a log whose source revision changes during the read', async () => {
+    const ctx = await readerContext()
+    const meta = header('changed-during-read')
+    const entry = { header: meta, events: [messageEvent(0, 'old')], revision: 'r1' }
+    const store = new Map([[meta.id, entry]])
+    const counters = { stat: 0, open: 0, read: 0 }
+    ctx.provide('sessionPersistence', stubPersistence(store, counters, {
+      onRead: () => { entry.revision = 'r2' },
+    }))
+    const reader = new SessionObservationReader(ctx)
+    const refused = reader.read(meta.id, { projectionMode: 'none' }).then(observation => {
+      observation[Symbol.dispose]()
+      return 'unexpected success'
+    }, (error: unknown) => error)
+    await expect(refused).resolves.toMatchObject({
+      code: 'SESSION_QUERY_SOURCE_CONFLICT',
+    })
+    using observed = await reader.read(meta.id, { projectionMode: 'none' })
+    expect(observed.revision).toBe(brandString<SessionPersistenceRevision>('r2'))
+    expect(counters.open).toBe(2)
+    await ctx.fiber.dispose()
+  })
+
   it('computes live projections and wraps projection failures as corrupt-session errors', async () => {
     const ctx = await readerContext()
     const session = await createLiveSession(ctx, { id: brandString<SessionId>('live-projections') })
@@ -304,7 +327,7 @@ describe('SessionObservationReader cold path', () => {
     using first = await reader.read(meta.id, { projectionMode: 'none' })
     using second = await reader.read(meta.id, { projectionMode: 'none' })
 
-    expect(counters).toEqual({ stat: 2, open: 1, read: 1 })
+    expect(counters).toEqual({ stat: 3, open: 1, read: 1 })
     expect(second.events).toBe(first.events)
     await ctx.fiber.dispose()
   })
@@ -323,7 +346,7 @@ describe('SessionObservationReader cold path', () => {
     entry.revision = 'r2'
     using second = await reader.read(meta.id, { projectionMode: 'none' })
 
-    expect(counters).toEqual({ stat: 2, open: 2, read: 2 })
+    expect(counters).toEqual({ stat: 4, open: 2, read: 2 })
     expect(first.cursor).toBe(0)
     expect(second.cursor).toBe(1)
     expect(second.revision).toBe(brandString<SessionPersistenceRevision>('r2'))

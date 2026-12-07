@@ -88,12 +88,14 @@ SELECT seq, data ->> 'model' FROM session_events WHERE session_id = ? AND type =
 
 活跃的 JSONL 写者保持所有权，直到关闭。SQLite read open 等待该所有权释放；竞争的 write open 会被拒绝。取消或提供者卸载会停止等待。导入后，读者可以在 SQLite 写者仍活跃时打开。`stat()` 和 `list()` 只观察元数据，不导入历史。
 
+显式 `open(id, 'read', { passive: true })` 改由既有 JSONL reader 读取保留历史，不取得导入租约，也不只为该 Session 初始化数据库。提供方在返回句柄前再次核对 SQLite 选择；已选 SQLite 行优先于保留的 JSONL 副本。后续可信 fork 可在创建效果处导入保留父历史，并将实际持久前缀与 fork 来源核对。受保护的恢复不隐式授予迁移权限。
+
 <a id="archiving-idle-sessions"></a>
 ### 归档闲置 Session
 
 `coldAfterDays` 为正整数时（默认 `30` 天），数据库打开后会启动后台归档，此后每小时检查一次。闲置时间从 Session 创建时间、最后一个事件的时间和上次记录的打开时间中的最新值算起。启用归档时，提供者记录创建与打开时间，每个 Session 每小时最多刷新一次打开水位。共享 SQLite fork 历史的 Session、含升级搁置不可读事件的 Session、没有事件的 Session，以及 JSONL 大于 256 MiB 的日志仍保存在 SQLite 中。
 
-提供者在 `<root>/.segments/sessions.sqlite.cold/` 中为每个归档的 Session 写入一个 Zstandard 12 级压缩的 JSONL 帧。这些内部文件不会替换已导入的 JSONL 代次，`recovery: replace` 在移动损坏数据库时会把归档目录一并移到一旁。数据库保留 Session 元数据、事件信封（`codec` 为 254，`data` 为空 blob）及已有派生行。以读或写方式打开时，提供者先将事件内容恢复至 SQLite 再返回句柄；从已归档 Session fork 非空前缀时也会恢复并把父 Segment 固定为内联存储；`stat()`、`list()` 以及针对信封或派生表的 SQL 查询不执行恢复。另一个进程中已打开的读句柄可直接读取归档，不触发恢复。归档缺失或损坏时拒绝打开，不退回到旧 JSONL 历史。
+提供者在 `<root>/.segments/sessions.sqlite.cold/` 中为每个归档的 Session 写入一个 Zstandard 12 级压缩的 JSONL 帧。这些内部文件不会替换已导入的 JSONL 代次，`recovery: replace` 在移动损坏数据库时会把归档目录一并移到一旁。数据库保留 Session 元数据、事件信封（`codec` 为 254，`data` 为空 blob）及已有派生行。以普通读或写方式打开时，提供者先将事件内容恢复至 SQLite 再返回句柄；从已归档 Session fork 非空前缀时也会恢复并把父 Segment 固定为内联存储；`stat()`、`list()` 以及针对信封或派生表的 SQL 查询不执行恢复。被动读取和另一个进程中已打开的读句柄一样，直接读取归档，不触发恢复；被动读取也不刷新打开水位。归档缺失或损坏时拒绝普通打开或被动正文读取，不退回到旧 JSONL 历史。
 
 备份时，请停止所有写入进程，同时备份 SQLite 数据库和归档目录。归档释放的 SQLite 页可以复用，但数据库文件不会缩小。如需向文件系统返还空间，请[显式整理数据库](#compact-the-store)。
 

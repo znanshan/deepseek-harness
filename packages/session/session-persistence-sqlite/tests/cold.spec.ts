@@ -186,6 +186,30 @@ it('reads from a previously opened remote reader without promoting the archive',
   } finally { await held.close() }
 })
 
+it('opens an archived Session passively without restoring payloads or touching the open watermark', async () => {
+  const f = await fixture()
+  const store = await f.open(7)
+  await f.archived()
+  const before = await store.stat(id)
+  const rows = f.inspect.prepare('SELECT * FROM cold_segments').all()
+  const watermark = f.inspect.prepare('SELECT last_opened_at FROM sessions WHERE session_id = ?').get(id)
+  const [name] = await readdir(f.directory)
+  if (name === undefined) throw new Error('Expected one archive')
+  const bytes = await readFile(join(f.directory, name))
+  const handle = await store.open(id, 'read', undefined, undefined, undefined, true)
+  try { expect((await handle.read()).events).toEqual([event]) }
+  finally { await handle.close() }
+  expect(f.inspect.prepare('SELECT * FROM cold_segments').all()).toEqual(rows)
+  expect(f.inspect.prepare('SELECT last_opened_at FROM sessions WHERE session_id = ?').get(id)).toEqual(watermark)
+  expect(await readdir(f.directory)).toEqual([name])
+  expect(await readFile(join(f.directory, name))).toEqual(bytes)
+  expect(await store.stat(id)).toEqual(before)
+  const trusted = await store.open(id, 'read')
+  try { expect((await trusted.read()).events).toEqual([event]) }
+  finally { await trusted.close() }
+  expect(f.count()).toBe(0)
+})
+
 it('refuses a damaged cold archive and preserves the locator and the damaged file', async () => {
   const f = await fixture()
   const store = await f.open(30)
@@ -196,6 +220,9 @@ it('refuses a damaged cold archive and preserves the locator and the damaged fil
   await writeFile(path, 'damaged')
   await expect(store.open(id, 'read')).rejects.toThrow('cold archive cannot be read')
   await expect(store.open(id, 'write')).rejects.toThrow('cold archive cannot be read')
+  const passive = await store.open(id, 'read', undefined, undefined, undefined, true)
+  try { await expect(passive.read()).rejects.toThrow('cold archive cannot be read') }
+  finally { await passive.close() }
   expect(f.count()).toBe(1)
   expect(await readFile(path, 'utf8')).toBe('damaged')
 })

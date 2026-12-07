@@ -13,7 +13,7 @@ import type {
   ReadonlySessionData, SessionData, SessionDataCreateOptions, SessionDataReadOptions, SessionDataWriteOptions,
 } from '@deepseek-ai/dsh-session-data'
 import { SessionPersistenceNotFoundError } from '@deepseek-ai/dsh-session-persistence'
-import type { SessionAccess, SessionHandle, SessionHandleReadResult } from '@deepseek-ai/dsh-session-persistence'
+import type { SessionHandle, SessionHandleReadResult } from '@deepseek-ai/dsh-session-persistence'
 import { validateSessionLog } from '@deepseek-ai/dsh-session-store'
 import { ReadonlyPersistedSessionData, PersistedSessionData } from './data.ts'
 
@@ -45,10 +45,10 @@ export class PersistedSessionDataService extends SessionDataService {
   }
 
   /** Open a stored Session through the persistence backend mounted in this service's domain; the caller owns the handle. */
-  private openHandle(id: SessionId, access: SessionAccess, signal: AbortSignal | undefined): Promise<SessionHandle> {
+  private openReadHandle(id: SessionId, signal: AbortSignal | undefined): Promise<SessionHandle> {
     const persistence = this.ctx.get('sessionPersistence')
     if (persistence === undefined) return Promise.reject(new SessionPersistenceNotFoundError(id))
-    return persistence.open(id, access, signal === undefined ? {} : { signal })
+    return persistence.open(id, 'read', { passive: true, ...signal === undefined ? {} : { signal } })
   }
 
   private async openWrite(id: SessionId, options: SessionDataWriteOptions): Promise<SessionData> {
@@ -94,7 +94,7 @@ export class PersistedSessionDataService extends SessionDataService {
   }
 
   private async openRead(id: SessionId, signal: AbortSignal | undefined): Promise<ReadonlySessionData> {
-    const handle = await this.openHandle(id, 'read', signal)
+    const handle = await this.openReadHandle(id, signal)
     let read: SessionHandleReadResult
     try {
       read = await handle.read(0, undefined, signal === undefined ? undefined : { signal })

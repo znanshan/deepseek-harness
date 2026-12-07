@@ -118,6 +118,8 @@ The service registers the `sessionListMetadata` projection for Session blankness
 
 A cold `SessionObservation` reports `persistedEventCount` to separate the stored prefix from the in-memory interrupted-turn repairs in `events`. Fork callers keep those repairs in the child's suffix. A live observation omits the field, since a live log carries no read-time repairs.
 
+Cold body reads use passive persistence opens, including corpus reads. Before caching newly opened point-observation data, the reader rechecks the persistence identity and stored revision; a change during the read rejects with `SESSION_QUERY_SOURCE_CONFLICT` instead of associating a body with the wrong revision. An attached live Session still takes precedence.
+
 Every observation exposes a `ReadonlySessionData` as `data`: cold data reflects the observed log, while live data is the Session's forwarding view and can advance beyond `cursor`. The observation's events, cursor, revision, stored-event count, and projection baseline remain fixed. Any data evaluates a state definition over its own events with `observation.data.evaluateState(definition)`; registered projections are read by key with `sessionProjections.snapshotData(observation.data, keys?)` or a registration handle.
 
 Cold observation never constructs a `Session` or appends a resume marker. With `projectionMode: 'all'`, it synchronously hydrates all registered units through `sessionProjections.hydrate(data, {}, events, SessionLogOffset(0))` or `sessionProjectionCache.hydratePrepared(data, events)`; a projection failure rejects the observation. With `projectionMode: 'none'`, observation leaves projection state untouched. Dispose each observation lease when its read lifetime ends.

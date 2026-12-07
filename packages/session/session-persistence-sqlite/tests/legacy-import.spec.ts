@@ -27,6 +27,53 @@ async function writeLegacy(fixture: Fixture, compression: JsonlCompression, head
 }
 
 describe('JSONL import through the SQLite provider', () => {
+  it.each(['none', 'zstd'] as const)('imports a retained %s parent only when creating an admitted fork', async (compression) => {
+    const fixture = await persistenceFixture()
+    const legacy = await writeLegacy(fixture, compression)
+    const { persistence } = await fixture.mount('sqlite', compression)
+    const before = await persistence.stat(legacy.header.id)
+    const observed = await persistence.open(legacy.header.id, 'read', { passive: true })
+    const { events } = await observed.read()
+    await observed.close()
+    expect(await persistence.stat(legacy.header.id)).toEqual(before)
+    const endSeq = SessionLogOffset(events.length)
+    const marker: SessionEvent = { type: 'session/end-seed', seq: SessionSeq(endSeq), time: 20, data: { inherited: true } }
+    const child = await persistence.create({ ...meta('forked-legacy', '/workspace'), isSeeded: true }, {
+      inheritedEventCount: endSeq, parentSource: { sessionId: legacy.header.id, endSeq, events: [...events, marker] },
+    })
+    try { expect((await child.read()).events).toEqual([...events, marker]) }
+    finally { await child.close() }
+    expect((await persistence.stat(legacy.header.id))?.location).toBeUndefined()
+    expect(await readFile(legacy.path)).toEqual(legacy.bytes)
+  })
+
+  it.each(['none', 'zstd'] as const)('reads retained %s without importing before a trusted open', async (compression) => {
+    const fixture = await persistenceFixture()
+    const legacy = await writeLegacy(fixture, compression)
+    const { persistence } = await fixture.mount('sqlite', compression)
+    const before = await persistence.stat(legacy.header.id)
+    expect(before?.location?.kind).toBe('jsonl')
+    const reader = await persistence.open(legacy.header.id, 'read', { passive: true })
+    try {
+      expect(reader.header).toEqual(before?.header)
+      expect((await reader.read()).events).toEqual(legacy.events)
+    } finally { await reader.close() }
+    expect(await persistence.stat(legacy.header.id)).toEqual(before)
+    expect(await readFile(legacy.path)).toEqual(legacy.bytes)
+    expect(await readdir(fixture.root)).not.toContain('.segments')
+    const trusted = await persistence.open(legacy.header.id, 'read')
+    try { expect((await trusted.read()).events).toEqual(legacy.events) }
+    finally { await trusted.close() }
+    const imported = await persistence.stat(legacy.header.id)
+    expect(imported?.location).toBeUndefined()
+    expect(imported?.revision).not.toEqual(before?.revision)
+    expect(await readFile(legacy.path)).toEqual(legacy.bytes)
+    const selected = await persistence.open(legacy.header.id, 'read', { passive: true })
+    try { expect((await selected.read()).events).toEqual(legacy.events) }
+    finally { await selected.close() }
+    expect(await persistence.stat(legacy.header.id)).toEqual(imported)
+  })
+
   it('runs the released version migration before importing historical JSONL', async () => {
     const fixture = await persistenceFixture()
     const header = meta('released-v3', '/workspace')

@@ -117,6 +117,8 @@ export interface SessionInspection extends SessionStorageMetadata {
 export interface SessionPersistenceOpenOptions {
   /** Optional cancellation observed before backend work starts. */
   readonly signal?: AbortSignal
+  /** Read-only: inspect retained or archived history without promoting its storage or recording an open. */
+  readonly passive?: true
   /**
    * Write-only guard: acquire ownership of this exact current-format revision,
    * without format migration or backend import. Check the actual loaded
@@ -190,7 +192,9 @@ export abstract class SessionPersistence extends Service {
    *
    * Returned `read` handles retain no write ownership and work while another
    * handle (or process) holds write ownership. A first legacy read open may
-   * acquire ownership temporarily to import history into the selected backend.
+   * acquire ownership temporarily to import history into the selected backend,
+   * unless `passive: true` requests a read without importing or restoring
+   * archived history or refreshing its open watermark.
    * `write` atomically claims single-writer ownership;
    * an existing active owner rejects.
    * @param id - the stored session to open.

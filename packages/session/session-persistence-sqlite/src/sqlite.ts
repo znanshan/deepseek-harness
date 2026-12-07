@@ -946,12 +946,15 @@ export class SqliteStore {
    * @param access - read or in-process exclusive write access.
    * @param signal - optional cancellation.
    * @param ownership - optional import lease, transferred only to a successful write open.
+   * @param expected - exact revision guard for a write claim.
+   * @param passive - read without archive restoration or open watermark updates.
    * @returns handle over the original stored identity.
    */
   async open(id: SessionId, access: SessionAccess, signal?: AbortSignal,
-    ownership?: { release(): Promise<void> }, expected?: SessionPersistenceRevision): Promise<SqliteSessionHandle> {
+    ownership?: { release(): Promise<void> }, expected?: SessionPersistenceRevision, passive = false): Promise<SqliteSessionHandle> {
     this.check(); signal?.throwIfAborted()
     if (expected !== undefined && access !== 'write') throw new Error('current revision guard requires write access')
+    if (passive && access !== 'read') throw new Error('passive open requires read access')
     if (access === 'read') await this.writers.get(id)?.closeCompletion
     this.check(); signal?.throwIfAborted()
     const pending = this.pendingCreates.get(id)
@@ -976,7 +979,7 @@ export class SqliteStore {
       this.check(); signal?.throwIfAborted()
       if (access === 'write' && this.writers.has(id)) throw new SessionAlreadyOwnedError(id)
       requireRevision()
-      const primed = await this.ensureWarm(db, header, row, signal)
+      const primed = passive ? undefined : await this.ensureWarm(db, header, row, signal)
       let handle: SqliteSessionHandle
       try {
         handle = await this.admit(header, access, row.inherited_count, false, ownership, expected !== undefined)
@@ -993,7 +996,7 @@ export class SqliteStore {
           await handle.close()
           continue
         }
-        if (primed === undefined) await this.touch(db, id)
+        if (!passive && primed === undefined) await this.touch(db, id)
         if (access === 'write') {
           handle.prime(primed !== undefined && this.row(db, id)?.event_count === primed.length
             ? primed : await this.read(handle.header, 0, Number.MAX_SAFE_INTEGER, signal))

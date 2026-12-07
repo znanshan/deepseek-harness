@@ -503,6 +503,7 @@ export class JsonlSessionPersistence extends SessionPersistence {
     options?.signal?.throwIfAborted()
     const expected = options?.expectedCurrentRevision
     if (expected !== undefined && access !== 'write') throw new Error('current revision guard requires write access')
+    if (options?.passive === true && access !== 'read') throw new Error('passive open requires read access')
     await this.ensureRootEncoding()
     options?.signal?.throwIfAborted()
     if (access === 'read') await this.tracker.closeCompletion(id)

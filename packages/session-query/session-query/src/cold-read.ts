@@ -21,7 +21,7 @@ export interface ColdSessionLog {
 
 /**
  * Read one complete stored session log without retaining write ownership.
- * The backend may import legacy history before returning the read handle.
+ * Retained and archived history is inspected without promoting storage.
  * Read the validated contiguous log, close the handle, and append
  * `interruptedTurnClosers` so a log whose writer crashed
  * mid-turn folds as a balanced transcript. Backend failures propagate
@@ -37,7 +37,7 @@ export async function readColdSessionLog(
   signal?: AbortSignal,
 ): Promise<ColdSessionLog> {
   const options = signal === undefined ? undefined : { signal }
-  const handle = await persistence.open(sessionId, 'read', options)
+  const handle = await persistence.open(sessionId, 'read', { ...options, passive: true })
   let read: SessionHandleReadResult
   try {
     read = await handle.read(0, undefined, options)

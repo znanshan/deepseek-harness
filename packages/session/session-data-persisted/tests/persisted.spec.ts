@@ -223,7 +223,7 @@ describe('open for reading', () => {
     const { data } = await service({ open })
     const signal = new AbortController().signal
     const opened = await data.open(id('cold'), { mode: 'read', signal })
-    expect(open).toHaveBeenCalledExactlyOnceWith('cold', 'read', { signal })
+    expect(open).toHaveBeenCalledExactlyOnceWith('cold', 'read', { signal, passive: true })
     expect(handle.read).toHaveBeenCalledExactlyOnceWith(0, undefined, { signal })
     expect(handle.close).toHaveBeenCalledOnce()
     expect(handle.appended).toEqual([])

@@ -122,6 +122,9 @@ export class SessionObservationReader {
       if (attachedDuringStat !== undefined) {
         return this.live(attachedDuringStat, projectionMode)
       }
+      if (this.ctx.get('sessionPersistence')?.identity !== persistence.identity) {
+        throw new SessionQueryError('Session observation persistence changed', 'SESSION_QUERY_SOURCE_CONFLICT')
+      }
       let entry = this.cachedEntry(persistence.identity, sessionId, snapshot.revision)
       if (entry === undefined) {
         let data: ReadonlySessionData
@@ -141,6 +144,12 @@ export class SessionObservationReader {
         throwIfObservationAborted(signal)
         const attached = this.ctx.sessions.get(sessionId)
         if (attached !== undefined) return this.live(attached, projectionMode)
+        const confirmed = await this.statSource(persistence, sessionId, signal)
+        const attachedDuringConfirmation = this.ctx.sessions.get(sessionId)
+        if (attachedDuringConfirmation !== undefined) return this.live(attachedDuringConfirmation, projectionMode)
+        if (this.ctx.get('sessionPersistence')?.identity !== persistence.identity || confirmed.revision !== snapshot.revision) {
+          throw new SessionQueryError('Session observation source changed during read', 'SESSION_QUERY_SOURCE_CONFLICT')
+        }
         entry = {
           persistedEventCount: data.persistedEventCount ?? data.seq,
           persistenceIdentity: persistence.identity,

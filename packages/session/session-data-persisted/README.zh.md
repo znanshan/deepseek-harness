@@ -53,7 +53,7 @@ kind: "package-reference"
 
 指定 `admitResume` 时，提供方固定当前代际，在读取前取得受保护的 writer，并使用领域原生消息投影构造分离、配平的 Session。只有字面 `true` 才允许存储 closer 或发布；临时 marker 仅在观察对象中存在。可信回调必须同步，不得修改或保留观察对象。缺失 Store、代际漂移、迁移／导入、取消或拒绝均阻止恢复追加。
 
-`open(id, { mode: 'read' })` 读取完整的已存储日志，在返回前释放读句柄，并把中断轮次的结束事件仅保留在内存中；读取方从不写入存储。结果是只读快照（`ReadonlyPersistedSessionData`），其 `persistedEventCount` 只统计已存储事件，其 `append` 以 `SESSION_DATA_READONLY` 拒绝。未通过 Session 校验的已存储日志以 `SESSION_DATA_CORRUPT` 拒绝，并携带校验消息与原因。
+`open(id, { mode: 'read' })` 经被动读句柄读取完整的已存储日志，在返回前释放句柄，并把中断轮次的结束事件仅保留在内存中；不提升保留或归档历史的存储状态，也不刷新 Session 打开水位。结果是只读快照（`ReadonlyPersistedSessionData`），其 `persistedEventCount` 只统计已存储事件，其 `append` 以 `SESSION_DATA_READONLY` 拒绝。未通过 Session 校验的已存储日志以 `SESSION_DATA_CORRUPT` 拒绝，并携带校验消息与原因。
 
 没有挂载后端或后端报告 Session 不存在时，两种模式都以 `dsh-session-persistence` 的 `SessionPersistenceNotFoundError` 拒绝。后端抛出的错误原样传出。
 

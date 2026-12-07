@@ -2,6 +2,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { link, mkdir, open, readFile, readdir, rm } from 'node:fs/promises'
 import { basename, join, resolve } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Config } from './index.ts'
 import pLimit, { type LimitFunction } from 'p-limit'
@@ -196,6 +197,19 @@ export class SqliteSessionPersistence extends SessionPersistence {
     await this.sqlite.assertRoutingDatabase()
     // SQLite rejects an existing row itself; only the retained JSONL identity needs this check.
     if (await this.jsonl.hasStoredJsonl(snapshot.id)) throw new SessionAlreadyExistsError(snapshot.id)
+    const source = options?.parentSource
+    if (source !== undefined && await this.selected(source.sessionId, options?.signal) === undefined) {
+      // The caller has reached the trusted fork creation effect. Until this
+      // point its passive source observation must not have imported history.
+      if (await this.selected(snapshot.id, options?.signal) !== undefined) throw new SessionAlreadyExistsError(snapshot.id)
+      const parent = await this.open(source.sessionId, 'read', options?.signal === undefined ? undefined : { signal: options.signal })
+      try {
+        const prefix = await parent.read(0, source.endSeq, options?.signal === undefined ? undefined : { signal: options.signal })
+        if (!isDeepStrictEqual(prefix.events, source.events.slice(0, source.endSeq))) {
+          throw new HarnessError('Retained fork source prefix changed', 'SESSION_FORK_PREFIX_NOT_PERSISTED')
+        }
+      } finally { await parent.close() }
+    }
     return this.sqlite.create(snapshot, options)
   }
 
@@ -203,12 +217,32 @@ export class SqliteSessionPersistence extends SessionPersistence {
     options?.signal?.throwIfAborted()
     const expected = options?.expectedCurrentRevision
     if (expected !== undefined && access !== 'write') throw new Error('current revision guard requires write access')
-    await this.start()
+    const passive = options?.passive === true
+    if (passive && access !== 'read') throw new Error('passive open requires read access')
+    if (!passive) await this.start()
     const selected = await this.selected(id, options?.signal)
     if (expected !== undefined && (selected?.formatStatus !== 'current' || selected.revision !== expected)) {
       throw new Error('Session current revision is unavailable')
     }
-    return selected ? this.sqlite.open(id, access, options?.signal, undefined, expected) : this.migration.open(id, access, options)
+    if (selected) {
+      if (passive) await this.start()
+      return this.sqlite.open(id, access, options?.signal, undefined, expected, passive)
+    }
+    if (!passive) return this.migration.open(id, access, options)
+    const reader = await this.jsonl.open(id, 'read', options)
+    try {
+      // A concurrent trusted import may have selected SQLite during the JSONL
+      // open. Never prefer a retained copy over an already selected row.
+      const current = await this.selected(id, options?.signal)
+      options?.signal?.throwIfAborted()
+      if (current === undefined) return reader
+    } catch (error: unknown) {
+      await reader.close().catch(() => {})
+      throw error
+    }
+    await reader.close()
+    await this.start()
+    return this.sqlite.open(id, 'read', options?.signal, undefined, undefined, true)
   }
 
   async stat(id: SessionId, options?: SessionPersistenceStatOptions) {

@@ -118,6 +118,8 @@ kind: "package-reference"
 
 冷 `SessionObservation` 通过 `persistedEventCount` 区分 `events` 中已存储的前缀与内存中补出的中断轮次修复事件。fork 调用方将这些修复事件保留在孩子的后缀中。实时观察不带该字段，因为实时 log 没有读取时补出的修复。
 
+冷正文（含语料库读取）使用被动持久化打开。缓存新打开的定点观察数据前，再次核对持久化实例身份与存储修订；读取过程中发生变化则以 `SESSION_QUERY_SOURCE_CONFLICT` 拒绝，不把正文关联到错误修订。已挂载的实时 Session 仍然优先。
+
 每个观察都以 `data` 暴露一个 `ReadonlySessionData`：冷数据反映观察到的日志，live 数据是 Session 的转发视图，可以越过 `cursor` 继续前进。观察的 events、cursor、revision、已存储事件计数与投影基线保持固定。任何数据都可以用 `observation.data.evaluateState(definition)` 在自己的事件上对一个状态定义求值；已登记的投影按 key 通过 `sessionProjections.snapshotData(observation.data, keys?)` 或登记句柄读取。
 
 冷观察从不构造 `Session`，也不追加恢复标记。`projectionMode: 'all'` 时，它通过 `sessionProjections.hydrate(data, {}, events, SessionLogOffset(0))` 或 `sessionProjectionCache.hydratePrepared(data, events)` 同步恢复所有已登记单元；投影失败会拒绝该观察。`projectionMode: 'none'` 时，观察不操作投影状态。每份观察租约都应在读取结束后释放。

@@ -245,7 +245,7 @@ describe('Session projection discovery', () => {
       values: { subagentCatalog: [{ id: 'current-child', mode: 'continuable', label: 'worker' }] },
     })
     expect(observe).toHaveBeenCalledWith(parent.header.id, { signal, projectionMode: 'all' })
-    expect(open).toHaveBeenCalledWith(parent.header.id, 'read', { signal })
+    expect(open).toHaveBeenCalledWith(parent.header.id, 'read', { signal, passive: true })
     expect(fixture.ctx.sessions.get(parent.header.id)).toBeUndefined()
     expect(fixture.ctx.agents.get(parent.header.id)).toBeUndefined()
   })
