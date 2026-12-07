@@ -863,7 +863,7 @@ async function startMux(
     compression,
   })
   const http = createServer()
-  http.on('upgrade', (request, socket, head) => { mux.handleUpgrade(request, socket, head, admitted) })
+  http.on('upgrade', (request, socket, head) => { mux.handleUpgrade(request, socket, head, admitted, () => {}) })
   await new Promise<void>((resolve, reject) => {
     http.once('error', reject)
     http.listen(0, '127.0.0.1', () => {

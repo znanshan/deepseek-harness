@@ -88,22 +88,27 @@ export class RemoteStreamMuxServer {
 
   /**
    * Upgrade one admitted request and begin serving its logical streams. Every
-   * stream the socket opens speaks for the Peer admitted at upgrade, and the
-   * socket closes when that Peer's scope is disposed.
+   * stream the socket opens must still be admitted to the Peer accepted at
+   * upgrade; already admitted streams retain their lifecycle. The socket
+   * closes when that Peer's scope is disposed.
    * @param req - authenticated HTTP upgrade request.
    * @param socket - carrier socket transferred to the WebSocket server.
    * @param head - bytes already read after the HTTP upgrade headers.
    * @param peer - Peer the upgrade was admitted as.
+   * @param checkAdmission - reject a new logical stream unless the original
+   * upgrade credential still admits the same Peer.
    */
-  handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer, peer: PeerScope): void {
+  handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer, peer: PeerScope, checkAdmission: (endpoint: string) => void): void {
     this.server.handleUpgrade(req, socket, head, (websocket) => {
       const release = bindPeer(websocket, peer)
       if (release === undefined) return
       const alive = (): void => { this.missedHeartbeats.set(websocket, 0) }
       alive()
       this.startHeartbeat()
-      const bound: BoundStreamOpener = (endpoint, payload, uplink, control, window) =>
-        this.open(endpoint, payload, uplink, peer, control, window)
+      const bound: BoundStreamOpener = (endpoint, payload, uplink, control, window) => {
+        checkAdmission(endpoint)
+        return this.open(endpoint, payload, uplink, peer, control, window)
+      }
       const connection = new RemoteStreamMuxConnection(
         websocket, bound, this.failure, this.streamInboxBytes, this.streamOutboxBytes, this.compression, alive,
       )

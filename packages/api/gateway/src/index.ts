@@ -270,7 +270,7 @@ export class TypertGatewayService extends Service implements TypertGateway {
           : Promise.resolve(rpcFailure(new TypertGatewayError('gateway/service-unavailable', endpoint, 'application startup has not committed'))),
       )
     })
-    ctx.inject(['connection', 'webServer'], (webCtx) => {
+    ctx.inject(['connection', 'connection.authentication', 'webServer'], (webCtx) => {
       const listen = (): void => {
         const mux = new RemoteStreamMuxServer(
           (endpoint, payload, uplink, peer, control, window) =>
@@ -291,7 +291,12 @@ export class TypertGatewayService extends Service implements TypertGateway {
             path: REMOTE_STREAM_MUX_PATH,
             auth: 'required',
             handler: (req, socket, head, peer) => {
-              mux.handleUpgrade(req, socket, head, peer as PeerScope)
+              mux.handleUpgrade(req, socket, head, peer as PeerScope, endpoint => {
+                const current = webCtx.connection.admit(req)
+                if (!('peer' in current) || current.peer !== peer) {
+                  throw new TypertGatewayError('gateway/peer-unadmitted', endpoint, 'the upgrade credential no longer admits the calling Peer')
+                }
+              })
             },
           }
           yield webCtx.webServer.registerUpgrade(route)

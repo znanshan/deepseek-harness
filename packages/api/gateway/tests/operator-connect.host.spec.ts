@@ -70,6 +70,62 @@ afterEach(async () => {
 })
 
 describe('operator connect through Loader composition', () => {
+  it('requires current admission to the exact upgrade Peer for each new logical stream', async () => {
+    const principal = Object.freeze({ kind: 'operator-connect-test', id: 'lease-fixture' } as const)
+    const host = await boot(principal)
+    const peer = host.ctx.connection.createPeer({ principal })
+    const replacement = host.ctx.connection.createPeer({ principal })
+    const oldCookie = 'fixture-lease=' + randomUUID()
+    const currentCookie = 'fixture-lease=' + randomUUID()
+    let activeCookie = oldCookie
+    let selectedPeer = peer
+    const unregister = host.ctx.connection.authentication.register({
+      authenticate(request) {
+        const cookie = request.headers instanceof Headers ? request.headers.get('cookie') : request.headers.cookie
+        return cookie === activeCookie ? selectedPeer : undefined
+      },
+    })
+    const revoke = host.ctx.remoteAccess.registerPolicy(principal.kind, {
+      bindings: () => [{
+        role: { name: 'fixture', resource: 'global', actions: ['fixture/identity', 'fixture/follow'] },
+        resource: { kind: 'global' },
+      }],
+    })
+    const refused = async (client: SocketClient, label: string) => {
+      open(client, label, 'fixture/follow', { label })
+      await vi.waitFor(() => {
+        const result = client.frames.find(frame => frame.streamId === label && (frame.type === 'error' || frame.type === 'item'))
+        expect(result).toBeDefined()
+      })
+      expect(client.frames.find(frame => frame.streamId === label)).toMatchObject({
+        type: 'error', error: { code: 'gateway/peer-unadmitted' },
+      })
+      expect(host.fixture.calls.has(label)).toBe(false)
+    }
+    try {
+      const initial = await mux(host, oldCookie)
+      open(initial, 'held', 'fixture/follow', { label: 'accepted' })
+      await frame(initial, 'held', 'item')
+      activeCookie = currentCookie
+      expect((await rpc(host, oldCookie, 'fixture/identity', { label: 'old-http' })).status).toBe(401)
+      await success(host, currentCookie, 'fixture/identity', { label: 'current-http' })
+      await refused(initial, 'stale')
+      expect(call(host, 'accepted').signal.aborted).toBe(false)
+      expect(peer.signal.aborted).toBe(false)
+      const fresh = await mux(host, currentCookie)
+      open(fresh, 'fresh', 'fixture/follow', { label: 'fresh' })
+      await frame(fresh, 'fresh', 'item')
+      selectedPeer = replacement
+      await refused(fresh, 'replacement')
+      expect(call(host, 'fresh').signal.aborted).toBe(false)
+    } finally {
+      revoke()
+      await unregister()
+      await peer.dispose()
+      await replacement.dispose()
+    }
+  })
+
   it('keeps both real signed carriers non-owner and applies native admission', async () => {
     const principal = Object.freeze({ kind: 'operator-connect-test', id: 'fixture' } as const)
     const host = await boot(principal)
@@ -583,7 +639,7 @@ function open(client: SocketClient, streamId: string, endpoint: string, args: ob
 }
 
 async function frame(client: SocketClient, streamId: string, type: RemoteStreamServerMessage['type']): Promise<RemoteStreamServerMessage> {
-  await vi.waitFor(() => { expect(client.frames.some(frame => frame.streamId === streamId && frame.type === type)).toBe(true) })
+  await vi.waitFor(() => { expect(client.frames.filter(frame => frame.streamId === streamId)).toEqual(expect.arrayContaining([expect.objectContaining({ type })])) })
   return client.frames.find(frame => frame.streamId === streamId && frame.type === type)!
 }
 
