@@ -50,7 +50,12 @@ interface ApiCookiePayload extends Omit<BrowserCookiePayload, 'version'> {
   readonly id: PeerId
 }
 
-type CookiePayload = BrowserCookiePayload | ApiCookiePayload
+interface VerifiedBrowserCookiePayload extends Omit<BrowserCookiePayload, 'version'> {
+  readonly version: 3
+  readonly leaseId: string
+}
+
+type CookiePayload = BrowserCookiePayload | ApiCookiePayload | VerifiedBrowserCookiePayload
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -206,7 +211,7 @@ function encodeCookie(payload: CookiePayload, secret: Buffer): string {
 function decodeCookie(value: string, secret: Buffer): CookiePayload | undefined {
   const parts = value.split('.')
   const [version, body, encodedSignature] = parts
-  if (parts.length !== 3 || (version !== 'v1' && version !== 'v2') || body === undefined || encodedSignature === undefined) {
+  if (parts.length !== 3 || (version !== 'v1' && version !== 'v2' && version !== 'v3') || body === undefined || encodedSignature === undefined) {
     return undefined
   }
   const actualSignature = decodeBase64Url(encodedSignature)
@@ -223,13 +228,17 @@ function decodeCookie(value: string, secret: Buffer): CookiePayload | undefined 
     return undefined
   }
   if (!isRecord(decoded)
-    || (decoded.version !== COOKIE_PAYLOAD_VERSION && decoded.version !== 2)
+    || (decoded.version !== COOKIE_PAYLOAD_VERSION && decoded.version !== 2 && decoded.version !== 3)
     || version !== `v${decoded.version}`
     || typeof decoded.authority !== 'string'
     || typeof decoded.issuedAt !== 'number' || !Number.isSafeInteger(decoded.issuedAt)
     || typeof decoded.expiresAt !== 'number' || !Number.isSafeInteger(decoded.expiresAt)) return undefined
   const payload = { authority: decoded.authority, issuedAt: decoded.issuedAt, expiresAt: decoded.expiresAt }
   if (decoded.version === COOKIE_PAYLOAD_VERSION) return { version: COOKIE_PAYLOAD_VERSION, ...payload }
+  if (decoded.version === 3) {
+    return typeof decoded.leaseId === 'string' && decoded.leaseId.length > 0
+      ? { version: 3, ...payload, leaseId: decoded.leaseId } : undefined
+  }
   if (typeof decoded.id !== 'string' || decoded.id.length === 0) return undefined
   return { version: 2, ...payload, id: decoded.id as PeerId }
 }
@@ -427,6 +436,41 @@ export class BrowserAuth {
   authenticateApi(request: ConnectionTrustRequest, secure = false): PeerId | undefined {
     const payload = this.authenticate(request, secure)
     return payload?.version === 2 ? payload.id : undefined
+  }
+
+  /**
+   * Read a browser lease without interpreting a launch or API credential as a verified lease.
+   * @param request - request headers carrying Host and Cookie.
+   * @param secure - whether the receiving listener uses TLS.
+   * @returns the signed lease id, or undefined when no valid verified-browser credential is present.
+   */
+  authenticateVerifiedBrowser(request: ConnectionTrustRequest, secure: boolean): string | undefined {
+    const payload = this.authenticate(request, secure)
+    return payload?.version === 3 ? payload.leaseId : undefined
+  }
+
+  /**
+   * Serialize the Connection owner's already admitted, process-local browser lease.
+   * @param req - admitted browser request.
+   * @param res - response owned to completion.
+   * @param secure - whether the receiving listener uses TLS.
+   * @param leaseId - the current process-local lease selected by Connection.
+   * @throws if the request has no audience.
+   */
+  issueVerifiedBrowser(req: ConnectionIndexRequest, res: ConnectionIndexResponse, secure: boolean, leaseId: string): void {
+    const authority = requestAudience(req.headers, secure)
+    if (authority === undefined) throw new Error('verified browser lease has no audience')
+    const issuedAt = Date.now()
+    const expiresAt = issuedAt + this.maxAgeMilliseconds
+    const value = encodeCookie({ version: 3, authority, issuedAt, expiresAt, leaseId }, this.secret)
+    res.writeHead(303, {
+      'cache-control': 'no-store',
+      'location': './',
+      'referrer-policy': 'no-referrer',
+      'set-cookie': sessionCookie(cookieName(authority), value, expiresAt,
+        Math.floor(this.maxAgeMilliseconds / 1000), secure),
+    })
+    res.end()
   }
 
   private authenticate(request: ConnectionTrustRequest, secure: boolean): CookiePayload | undefined {

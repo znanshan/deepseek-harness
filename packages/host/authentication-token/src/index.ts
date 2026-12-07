@@ -30,6 +30,8 @@ export const Config: z<Config> = z.object({
  * @param config - validated browser and API cookie lifetime.
  */
 export async function apply(ctx: Context, config: Config): Promise<void> {
+  if (ctx.get('profileContext')?.verifiedBrowserPrincipal !== undefined)
+    throw new Error('host-authentication-token: verified browser launch forbids the default token provider')
   const principal = ctx[Context.root].get('profileContext')?.carrierPrincipal ?? Object.freeze({ kind: 'owner' } as const)
   const auth = await BrowserAuth.create(ctx[Context.root], ctx.credentials, config.cookieMaxAgeDays)
   const peer = ctx.connection.createPeer({ principal })

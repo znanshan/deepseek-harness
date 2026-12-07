@@ -4,6 +4,7 @@
   "include": ["src"],
   "references": [
     { "path": "../../boot/app-boot" },
+    { "path": "../../boot/cmdline" },
     { "path": "../../../vendor/cordis" },
     { "path": "../../../vendor/schemastery" },
     { "path": "../../client/connection/tsconfig.host.json" },
