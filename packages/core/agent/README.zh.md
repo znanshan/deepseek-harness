@@ -31,6 +31,8 @@ kind: "package-reference"
 
 `ctx.agents.create()` 在一个身份下构建全新 agent 与会话；`ctx.agents.resume()` 加载持久化会话并在此基础上重建 agent。两者都委托给已注册工厂，并返回 `AgentHandle`——唯一能拆除该 agent 的对象。发布和失败清理的时序见 [`AgentFactory`](src/index.ts)。`get(id)` 与 `list()` 用于查找实时 agent。[subagent 服务](../../subagent/subagent/README.zh.md) 拥有委派执行和运行时树成员关系。
 
+可信恢复准入在修复或发布前接收分离 Session 与循环持有的 `inboxQuiescent` 证据。准入本身不授予权限；调用方须建立自身的策略。
+
 `seed` 携带完整的构造历史。fork 另外传入 `parentSource: { sessionId, endSeq }`：前 `endSeq` 条 seed 事件所复现的父会话（按实时 log 或持久化读出的原样）。[循环的创建生命周期](../agent-loop/README.zh.md#understand-the-implementation)负责 seed 校验、存储与取消。
 
 `ctx.agents.createFromData(data, { mode })` 在调用方已从 `ctx.sessionData` 取得、且尚未用于构造任何 Session 的可写 Session 数据上构建 agent。从调用起由注册表拥有 `data`；工厂在每次失败和 agent 拆除时关闭它。`mode` 决定三件事。`create` 用于新数据：Session 追加构造标记，在发布前紧邻的时刻将其与 seed 一同存储，agent 以 `startup` 宣告。`restore` 用于已打开的已存储数据：Session 追加恢复标记，除非调用方信号已经中止，否则在初始化前存储，agent 以 `resume` 宣告。信号已中止时，循环仍构造 Session 及所需的内存标记，跳过 flush，并在关闭数据后以取消错误拒绝。

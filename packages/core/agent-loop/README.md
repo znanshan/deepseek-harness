@@ -61,7 +61,7 @@ A configured resume records the declared route as the Session selection before p
 
 Plugins and hosts create agents through `ctx.agents.create()` and resume persisted sessions through `ctx.agents.resume()`; both return an `AgentHandle` whose `dispose()` owns exact teardown. `ctx.agents.createFromData()` creates an agent on Session data that the caller acquired from `ctx.sessionData` and hands over to the loop. The loop runs each created agent to completion — the handle is only needed when the caller must tear the agent down itself.
 
-Trusted Host callers may pass `admitResume` to `ctx.agents.resume()`; it delegates the synchronous, pre-repair admission to [SessionData](../../session/session-data-persisted/README.md), before Session or Agent publication.
+Trusted Host callers may pass `admitResume` to `ctx.agents.resume()`; it delegates the synchronous, pre-repair admission to [SessionData](../../session/session-data-persisted/README.md), before Session or Agent publication. The loop supplies a second argument with `inboxQuiescent`, computed from both queues and both unsettled claim lists at that detached recovery cut. Empty public queues alone do not establish quiescence. The evidence describes the cut, not a reservation of future idle time; ordinary resume without an admission callback remains unchanged.
 
 ```text
 const handle = await ctx.agents.create({

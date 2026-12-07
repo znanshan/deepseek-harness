@@ -61,7 +61,7 @@ kind: "package-reference"
 
 插件与宿主通过 `ctx.agents.create()` 创建 agent，通过 `ctx.agents.resume()` 恢复持久化会话；两者都返回 `AgentHandle`，其 `dispose()`（资源释放）负责精确拆除对应的 agent。`ctx.agents.createFromData()` 在调用方从 `ctx.sessionData` 取得并移交给循环的 Session 数据上创建 agent。循环会把每个创建的 agent 运行到完成——只有调用方需要自行拆除 agent 时才需要句柄。
 
-可信 Host 调用方可向 `ctx.agents.resume()` 传入 `admitResume`；由 [SessionData](../../session/session-data-persisted/README.zh.md) 在修复写入及 Session、Agent 发布前进行同步准入。
+可信 Host 调用方可向 `ctx.agents.resume()` 传入 `admitResume`；由 [SessionData](../../session/session-data-persisted/README.zh.md) 在修复写入及 Session、Agent 发布前进行同步准入。循环提供含 `inboxQuiescent` 的第二参数，由该分离恢复截面的两个队列及两类未结算领取列表计算。公开队列为空本身不证明静止性。该证据描述截面，而非对未来空闲时间的预留；不带准入回调的普通恢复保持不变。
 
 ```text
 const handle = await ctx.agents.create({

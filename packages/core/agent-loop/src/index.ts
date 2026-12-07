@@ -804,6 +804,7 @@ export class AgentLoop extends Service implements AgentFactory {
     options: ResumeAgentOptions,
   ): Promise<AgentHandle> {
     const id = options.resumeSessionId
+    const admitResume = options.admitResume
     const published = (async () => {
       // The open and read may outlive their owner: race them against caller
       // cancellation, owner-fiber unload, and factory teardown so a
@@ -826,7 +827,17 @@ export class AgentLoop extends Service implements AgentFactory {
           data = await raceAbortCall(
             () => this.runtime.ctx.sessionData.open(id, {
               mode: 'write', signal: fused,
-              ...options.admitResume === undefined ? {} : { admitResume: options.admitResume },
+              ...admitResume === undefined ? {} : {
+                admitResume: (session: Session) => {
+                  const { queues, claim } = this.inboxProjectionHandle.stateOf(session)
+                  return admitResume(session, {
+                    inboxQuiescent: queues['next-turn'].length === 0
+                      && queues['next-step'].length === 0
+                      && claim.pending.length === 0
+                      && claim.interrupted.length === 0,
+                  })
+                },
+              },
             }),
             fused,
             id,

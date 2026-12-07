@@ -143,6 +143,68 @@ function throwUnknown(value: unknown): never {
 }
 
 describe('the session-persistence Agent Note: AgentLoop factory create/resume', () => {
+  it('observes queued and interrupted Inbox work at detached resume admission', async () => {
+    const { ctx: seed, root } = await persistentHarness(new MockAdapter([]))
+    const claimed = createUserMessage({ content: [{ type: 'text', text: 'synthetic claimed input' }], source: { kind: 'user' } })
+    const enqueue: SessionEvent = { type: 'agent/inbox/spliced', seq: SessionSeq(0), time: 1,
+      data: { target: 'next-turn', start: 0, inserted: [claimed] } }
+    const cases: readonly { id: SessionId; events: SessionEvent[]; idle: boolean; hidden: boolean }[] = [
+      { id: brandString<SessionId>('inbox-claimed-before-crash'), idle: false, hidden: true, events: [
+        enqueue,
+        { type: 'turn/start', seq: SessionSeq(1), time: 2, data: { turn: 1 } },
+        { type: 'agent/inbox/spliced', seq: SessionSeq(2), time: 3,
+          data: { target: 'next-turn', start: 0, removedCount: 1, inserted: [] } },
+      ] },
+      { id: brandString<SessionId>('inbox-queued'), idle: false, hidden: false, events: [enqueue] },
+      { id: brandString<SessionId>('inbox-quiescent'), idle: true, hidden: false, events: [
+        { type: 'turn/start', seq: SessionSeq(0), time: 1, data: { turn: 1 } },
+        { type: 'turn/end', seq: SessionSeq(1), time: 2, data: { turn: 1, reason: { kind: 'completed' } } },
+      ] },
+    ]
+    const fixture = await memoryFixtureContext(seed)
+    const paths = new Map<SessionId, string>()
+    for (const row of cases) {
+      await seedStoredSession(seed, fixture, row.id, row.events)
+      paths.set(row.id, (await seed.sessionPersistence.stat(row.id))!.location!.path)
+    }
+    await seed.fiber.dispose()
+    const ctx = await mountPersistentHarness(root, new MockAdapter([]))
+    try {
+      for (const row of cases) {
+        const path = paths.get(row.id)!
+        const before = await readFile(path)
+        const observed: (boolean | undefined)[] = []
+        const setup = vi.fn()
+        const resumed = ctx.agents.resume({
+          resumeSessionId: row.id, setup,
+          admitResume: (session, evidence?: { readonly inboxQuiescent: boolean }) => {
+            expect(session.id).toBe(row.id)
+            expect(ctx.sessions.get(row.id)).toBeUndefined()
+            expect(ctx.agents.get(row.id)).toBeUndefined()
+            if (row.hidden) {
+              expect(ctx.sessionProjections.snapshot(session, ['inbox']).values.inbox)
+                .toEqual({ 'next-turn': [], 'next-step': [] })
+            }
+            observed.push(evidence?.inboxQuiescent)
+            return evidence?.inboxQuiescent === true
+          },
+        })
+        if (row.idle) {
+          const handle = await resumed
+          await handle.dispose()
+          expect(setup).toHaveBeenCalledOnce()
+        } else {
+          await expect(resumed).rejects.toThrow(/resume admission denied/i)
+          expect(setup).not.toHaveBeenCalled()
+          expect(await readFile(path)).toEqual(before)
+          expect(ctx.sessions.get(row.id)).toBeUndefined()
+          expect(ctx.agents.get(row.id)).toBeUndefined()
+        }
+        expect(observed).toEqual([row.idle])
+      }
+    } finally { await ctx.fiber.dispose() }
+  })
+
   it('admits the actual detached recovery cut before any semantic or physical repair', async () => {
     const id = brandString<SessionId>('guarded-interrupted')
     const { ctx: seed, root } = await persistentHarness(new MockAdapter([]))

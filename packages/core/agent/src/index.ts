@@ -146,9 +146,11 @@ export interface ResumeAgentOptions {
   /**
    * Trusted synchronous admission of the detached, balanced recovery cut
    * under the exact current-format writer claim, before repair append or
-   * publication. Only literal true admits; do not mutate or retain the Session.
+   * publication. Evidence is computed by the owning loop at the same cut;
+   * inboxQuiescent includes both pending queues and unsettled claims.
+   * Only literal true admits; do not mutate or retain the Session.
    */
-  readonly admitResume?: (session: Session) => boolean
+  readonly admitResume?: (session: Session, evidence: { readonly inboxQuiescent: boolean }) => boolean
   /**
    * Resume-time composition of the agent's fresh scoped world. Persistence is
    * loaded first; the factory then enters and announces the reconstructed Session and awaits
