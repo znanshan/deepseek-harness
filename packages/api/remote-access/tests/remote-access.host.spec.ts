@@ -172,13 +172,13 @@ function abortListenerCalls(spy: SpiedListenerMethod): number {
 
 describe('RemoteAccessService registrations', () => {
   it.each([
-    ['async allow', async () => ({ kind: 'allow' })],
-    ['async deny', async () => ({ kind: 'deny', reason: 'paused' })],
-    ['async rejection', async () => { throw new Error('invalid async condition') }],
-    ['unknown decision', () => ({ kind: 'invalid' })],
-    ['missing reason', () => ({ kind: 'deny' })],
-    ['null', () => null],
-    ['thenable with allow tag', () => ({ kind: 'allow', then: () => {} })],
+    ['async allow', async (): Promise<unknown> => ({ kind: 'allow' })],
+    ['async deny', async (): Promise<unknown> => ({ kind: 'deny', reason: 'paused' })],
+    ['async rejection', async (): Promise<unknown> => { throw new Error('invalid async condition') }],
+    ['unknown decision', (): unknown => ({ kind: 'invalid' })],
+    ['missing reason', (): unknown => ({ kind: 'deny' })],
+    ['null', (): unknown => null],
+    ['thenable with allow tag', (): unknown => ({ kind: 'allow', then: (): void => {} })],
   ] as const)('refuses an invalid synchronous condition (%s) before qualification or dispatch', async (_name, invalid) => {
     const { ctx, access } = await setup()
     vi.spyOn(ctx.logger, 'warn').mockImplementation(() => {})
