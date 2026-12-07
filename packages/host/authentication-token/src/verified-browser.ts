@@ -87,9 +87,12 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
   let committed = false
   let peer: PeerScope | undefined
   let lease: string | undefined
-  const origin = (): string | undefined =>
-    originalOf(ctx.get('webServer')) === originalOf(server) && server.host === '127.0.0.1' && server.protocol === 'http:' && server.port > 0
-      ? 'http://localhost:' + String(server.port) : undefined
+  const origin = (): string | undefined => {
+    const port = server.port
+    return originalOf(ctx.get('webServer')) === originalOf(server) && server.host === '127.0.0.1'
+      && server.protocol === 'http:' && port !== undefined && port > 0
+      ? 'http://localhost:' + String(port) : undefined
+  }
   const active = (): boolean => committed && !owner.isSealed
     && originalOf(ctx.get('appReady')) === originalOf(ready)
     && ctx.get('profileContext') === profile && profile?.verifiedBrowserPrincipal === principal
