@@ -14,6 +14,7 @@
   "references": [
     { "path": "../../../vendor/cordis" },
     { "path": "../gateway/tsconfig.client.json" },
+    { "path": "../remote-access/tsconfig.client.json" },
     { "path": "../../attachment/attachment" },
     { "path": "../../client/connection/tsconfig.client.json" },
     { "path": "../../client/file-upload/tsconfig.client.json" },

@@ -1,6 +1,7 @@
 /** Session-specific adapters for Gateway-owned Remote stream lifecycles. */
 
 import type {} from '@deepseek-ai/dsh-api-session-controller/remote'
+import type { ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
 import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
 import {
   RemoteJournalStream,
@@ -103,6 +104,8 @@ export interface SessionControlStreamOptions {
 export interface SessionEventStreamOptions {
   /** Request Agent activation when opening or reconnecting the journal (default true). */
   readonly activateOnFollow?: boolean
+  /** Per-resource passive intent. Once observed, this journal never escalates on reconnect. */
+  readonly passiveFollow?: Pick<ObservableSnapshot<boolean>, 'getSnapshot'>
   /** Apply one complete event-window change. */
   readonly publish: (change: SessionJournalChange) => void
   /** Observe a retryable carrier loss before reconnection. */
@@ -157,7 +160,8 @@ export class SessionEventStream extends RemoteJournalStream<
   ClientSessionPageRequest,
   SessionAssistantStreamFrame
 > {
-  private readonly activateOnFollow: boolean
+  private activateOnFollow: boolean
+  private readonly passiveFollow: SessionEventStreamOptions['passiveFollow']
   /**
    * @param remote - generated Session namespace and Gateway stream factory.
    * @param address - durable ordinary-Session or direct-subagent address.
@@ -189,6 +193,7 @@ export class SessionEventStream extends RemoteJournalStream<
     })
     this.buffered = buffered
     this.activateOnFollow = options.activateOnFollow ?? true
+    this.passiveFollow = options.passiveFollow
   }
 
   private readonly buffered: BufferedRecords
@@ -214,6 +219,9 @@ export class SessionEventStream extends RemoteJournalStream<
     SessionHistoryRecord, number, SessionJournalPage, SessionAssistantStreamFrame
   >> {
     let assistantRevision: number | undefined
+    // A reconnect may see a new passive hint, but a missing or withdrawn
+    // hint must not upgrade an already-passive journal to activation.
+    if (this.passiveFollow?.getSnapshot() === true) this.activateOnFollow = false
     for await (const frame of this.remote.session.follow({
       address: this.address,
       activate: this.activateOnFollow,

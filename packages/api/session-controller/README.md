@@ -121,6 +121,8 @@ A successful `selectModel` response acknowledges the recorded Session selection 
 
 The browser samples `clientFollowActivation` when the client plugin activates and retains that choice across history reconnects. Set it to `false` for passive history inspection, without requesting activation of a cold Agent. Apply a changed value by remounting the browser client. This config selects a request mode, not an access grant; Host history and activation authorization remain independent.
 
+For a restricted Peer, a deployment can publish the Session resource hint `hint:session/follow-passive` through Remote Access. The retained Session reads that resource's hint at each history stream opening, including reconnects. Once the stream chooses passive follow, a missing or withdrawn hint does not escalate that stream to activation. A new history stream evaluates the current hint and the configured default independently. The hint discloses no Owner configuration and grants neither reading nor activation; the Host still decides both.
+
 The generated [configuration catalog](../../../docs/config-catalog.md#deepseek-aidsh-api-session-controller) is the exhaustive source for accepted fields and their JSDoc.
 
 -----

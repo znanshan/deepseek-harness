@@ -121,6 +121,8 @@ GUI 模型选择要求确切提供方／模型对出现在可用目录中；不�
 
 浏览器在客户端插件激活时读取 `clientFollowActivation`，历史重连保持该选择。设置为 `false` 可被动查看历史，而不请求激活冷态 Agent。修改后重新挂载浏览器客户端生效。此配置只选择请求模式，不授予访问权限；Host 的历史读取与激活授权仍相互独立。
 
+对受限 Peer，部署可通过 Remote Access 发布 Session 资源提示 `hint:session/follow-passive`。保留的 Session 在每次历史流开启（含重连）时读取该资源的提示。一旦流选择被动跟随，缺失或撤回提示不会把该流升级为激活。新历史流独立评估当前提示与配置默认值。提示不披露 Owner 配置、不授予读取或激活权限，两者仍由 Host 决定。
+
 生成的[配置目录](../../../docs/config-catalog.zh.md#deepseek-aidsh-api-session-controller)是所有受支持字段及其 JSDoc 的完整来源。
 
 -----

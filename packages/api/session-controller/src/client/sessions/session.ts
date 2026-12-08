@@ -1,6 +1,7 @@
 // Sessions remain resident after creation so their open Remote sources keep running off-screen.
 
 import type { Context } from '@deepseek-ai/cordis'
+import type {} from '@deepseek-ai/dsh-api-remote-access/client'
 import type { InboxState, InboxTarget } from '@deepseek-ai/dsh-agent/types'
 import { base64ToBytes, randomUUID } from '@deepseek-ai/dsh-util-crypto'
 import type { FileAttachmentRef, ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
@@ -911,6 +912,9 @@ export class Session implements SessionFace {
     this.notifier.markDirty()
     const events = new SessionEventStream(this.remote, this.sessionAddress(), {
       activateOnFollow: this.options.activateOnFollow ?? true,
+      passiveFollow: {
+        getSnapshot: () => this.actx?.get('remoteAccess')?.source('session', this.sessionId, 'hint:session/follow-passive').getSnapshot() === true,
+      },
       publish: (change) => {
         if (generation !== this.openGeneration || this.events !== events) return
         this.acceptEventChange(change)

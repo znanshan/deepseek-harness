@@ -12,6 +12,9 @@ import { isTypertOwnedValue } from '@deepseek-ai/dsh-typert-protocol'
 import { afterEach, describe, expect, vi, type MockInstance } from 'vitest'
 import { ClientSessions } from '../src/client/sessions/service.ts'
 import type { SessionListValue } from '../src/types.ts'
+import { FOLLOW, sessionWorld } from './remote/session.client.ts'
+import { ClientAccessState } from '@deepseek-ai/dsh-api-remote-access/src/client/state.ts'
+import type { ClientRemoteAccess } from '@deepseek-ai/dsh-api-remote-access/client'
 
 const SELF = '@deepseek-ai/dsh-api-session-controller'
 const ROSTER = webApp.closure([SELF])
@@ -44,6 +47,59 @@ function baselines(accept: MockInstance): number {
 }
 
 describe('Session Controller Client apply', () => {
+  it('uses the current Session passive hint, without escalating a passive history on reconnect', async ({ mock, start }) => {
+    const selected = sid('selected-passive')
+    const other = sid('ordinary-history')
+    const hint = 'hint:session/follow-passive'
+    const grant = (id: SessionId, actions: string[]) => ({ resource: { kind: 'session' as const, id }, actions })
+    mock.load(sessionWorld)
+    mock.remote.session.list.mockResolvedValue(ok({ items: [selected, other].map(sessionId => ({
+      sessionId, updatedAt: 1, running: false, blank: false, agentAvailable: true,
+    })) }))
+    const { client, sessions } = await bench(start)
+    // The assembled test tier replaces the generated remote-access row with
+    // a static allow-all service. Use the real snapshot owner here instead;
+    // only its host frame input and the unused service methods are test seams.
+    const state = new ClientAccessState({ type: 'baseline', owner: false, grants: [
+      grant(selected, ['session/follow', hint]), grant(other, ['session/follow']),
+    ] })
+    expect(client.ctx.get('remoteAccess')).toBeUndefined()
+    client.ctx.provide('remoteAccess', {
+      source: (kind, id, action) => state.resource(kind, id, action),
+      whenAccess: () => { throw new Error('unexpected access effect') },
+      whenResourceAccess: () => { throw new Error('unexpected resource effect') },
+    } satisfies ClientRemoteAccess)
+    await sessions.refresh()
+    const access = client.ctx.remoteAccess
+    await vi.waitFor(() => { expect(access.source('session', selected, hint).getSnapshot()).toBe(true) })
+    using first = sessions.retain(selected, { source: 'mainView' })
+    await first.ready
+    using second = sessions.retain(other, { source: 'mainView' })
+    await second.ready
+    expect(access.source('session', other, hint).getSnapshot()).toBe(false)
+    expect(second.binding.ctx.get('remoteAccess')?.source('session', other, hint).getSnapshot()).toBe(false)
+    expect(mock.log.requests(FOLLOW)).toMatchObject([
+      { address: { kind: 'session', sessionId: selected }, activate: false },
+      { address: { kind: 'session', sessionId: other }, activate: true },
+    ])
+    // The deployment adds passive intent for the other Session. A lost
+    // carrier reopens both histories against the latest access snapshot.
+    state.update({ type: 'upsert', grant: grant(other, ['session/follow', hint]) })
+    state.update({ type: 'upsert', grant: grant(selected, ['session/follow']) })
+    await vi.waitFor(() => {
+      expect(access.source('session', other, hint).getSnapshot()).toBe(true)
+      expect(access.source('session', selected, hint).getSnapshot()).toBe(false)
+    })
+    mock.streams.fail(FOLLOW, new RemoteStreamCarrierError('history carrier lost'))
+    await vi.waitFor(() => {
+      expect(mock.log.requests(FOLLOW)).toHaveLength(4)
+    })
+    expect(mock.log.requests(FOLLOW).slice(2)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ address: { kind: 'session', sessionId: selected }, activate: false }),
+      expect.objectContaining({ address: { kind: 'session', sessionId: other }, activate: false }),
+    ]))
+  }, COLD_BOOT_TIMEOUT_MS)
+
   it('routes Remote events from the $events stream into the object layer and runs handleConnected once per generation', async ({ mock, start }) => {
     const connected = vi.spyOn(ClientSessions.prototype, 'handleConnected')
     const error = vi.spyOn(ClientSessions.prototype, 'handleSessionError')
