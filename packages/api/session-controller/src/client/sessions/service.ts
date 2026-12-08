@@ -273,12 +273,14 @@ export class ClientSessions implements ISessions {
   /**
    * @param ctx - client root context (scope fibers mount under it).
    * @param remote - generated Remote namespaces shared with every Session.
+   * @param activateOnFollow - browser history follow request policy, fixed for this client.
    */
   constructor(
     private readonly rootCtx: Context,
     remote: SessionRemotes,
+    activateOnFollow = true,
   ) {
-    this.manager = new SessionManager(remote)
+    this.manager = new SessionManager(remote, activateOnFollow)
     this.list = createSnapshotStore<SessionListState>({
       ids: [], byId: {}, phase: 'pending', projectionsBySession: {},
     })

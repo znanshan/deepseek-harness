@@ -117,6 +117,9 @@ A successful `selectModel` response acknowledges the recorded Session selection 
 |---|---:|---|
 | `listWorkSliceMs` | `16` | Positive integral list-work time slice in milliseconds; checks occur between complete rows |
 | `reserveInitialSystemHeadPresets` | `[]` | Trusted preset ids that reserve the initial system head; blank Sessions follow the committed preset, not a request-supplied option |
+| `clientFollowActivation` | `true` | Whether browser conversation history follow requests Agent activation |
+
+The browser samples `clientFollowActivation` when the client plugin activates and retains that choice across history reconnects. Set it to `false` for passive history inspection, without requesting activation of a cold Agent. Apply a changed value by remounting the browser client. This config selects a request mode, not an access grant; Host history and activation authorization remain independent.
 
 The generated [configuration catalog](../../../docs/config-catalog.md#deepseek-aidsh-api-session-controller) is the exhaustive source for accepted fields and their JSDoc.
 

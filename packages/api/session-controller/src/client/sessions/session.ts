@@ -85,6 +85,8 @@ interface OlderHistoryRequest {
 
 /** Manager-owned observers of a Session object's local state edges. */
 export interface SessionOptions {
+  /** Request Agent activation when following conversation history (default true). */
+  activateOnFollow?: boolean
   /** Catalog-discovered address selecting non-activating subagent transport. */
   address?: SubagentAddress
   /**
@@ -908,6 +910,7 @@ export class Session implements SessionFace {
     this.openError = null
     this.notifier.markDirty()
     const events = new SessionEventStream(this.remote, this.sessionAddress(), {
+      activateOnFollow: this.options.activateOnFollow ?? true,
       publish: (change) => {
         if (generation !== this.openGeneration || this.events !== events) return
         this.acceptEventChange(change)

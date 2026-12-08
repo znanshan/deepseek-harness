@@ -101,6 +101,8 @@ export interface SessionControlStreamOptions {
 
 /** Domain sinks used by one addressed Session event journal. */
 export interface SessionEventStreamOptions {
+  /** Request Agent activation when opening or reconnecting the journal (default true). */
+  readonly activateOnFollow?: boolean
   /** Apply one complete event-window change. */
   readonly publish: (change: SessionJournalChange) => void
   /** Observe a retryable carrier loss before reconnection. */
@@ -155,6 +157,7 @@ export class SessionEventStream extends RemoteJournalStream<
   ClientSessionPageRequest,
   SessionAssistantStreamFrame
 > {
+  private readonly activateOnFollow: boolean
   /**
    * @param remote - generated Session namespace and Gateway stream factory.
    * @param address - durable ordinary-Session or direct-subagent address.
@@ -185,6 +188,7 @@ export class SessionEventStream extends RemoteJournalStream<
       failed: options.failed,
     })
     this.buffered = buffered
+    this.activateOnFollow = options.activateOnFollow ?? true
   }
 
   private readonly buffered: BufferedRecords
@@ -212,7 +216,7 @@ export class SessionEventStream extends RemoteJournalStream<
     let assistantRevision: number | undefined
     for await (const frame of this.remote.session.follow({
       address: this.address,
-      activate: true,
+      activate: this.activateOnFollow,
       assistantStream: true,
       ...this.repairRequest(request),
     }, signal)) {

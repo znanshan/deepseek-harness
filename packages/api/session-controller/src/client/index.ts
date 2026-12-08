@@ -1,6 +1,6 @@
 /** Client Session object layer, Agent scopes, and Remote lifecycle wiring. */
 
-import type { Context } from '@deepseek-ai/cordis'
+import type { Context, Volatile } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-agent/types'
 import type { ConnectionHandle } from '@deepseek-ai/dsh-client-connection/client'
 import type {} from '@deepseek-ai/dsh-client-file-upload/client'
@@ -117,11 +117,12 @@ export const inject = [
 /**
  * Install Client Session state and its reconnecting control stream.
  * @param ctx - Client Cordis context.
+ * @param config - synced deployment choice, sampled once at browser activation.
  */
-export function apply(ctx: Context): void {
+export function apply(ctx: Context, config?: { readonly clientFollowActivation?: Pick<Volatile<boolean | undefined>, 'get'> }): void {
   const remotes = ctx.remote as unknown as SessionRemotes
   const connection = ctx.get('connection') as ConnectionHandle
-  const sessions = new ClientSessions(ctx, remotes)
+  const sessions = new ClientSessions(ctx, remotes, config?.clientFollowActivation?.get() ?? true)
   ctx.remote.$on('api-session/added', (summary) => { sessions.handleSessionAdded(summary) })
   ctx.remote.$on('api-session/removed', (sessionId) => { sessions.handleSessionRemoved(sessionId) })
   ctx.remote.$on('api-session/status', (sessionId, running) => {

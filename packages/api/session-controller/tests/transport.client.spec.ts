@@ -335,6 +335,44 @@ describe('Session Client stream adapters', () => {
     await stream.dispose()
   })
 
+  it('explicit passive conversation follow preserves the mode on reconnect without changing the default', async () => {
+    const lost = new RemoteStreamCarrierError('lost')
+    const remote = new ScriptedSessionRemote([
+      { frames: [snapshot(0, [entry(0)])], terminal: lost },
+      { frames: [snapshot(1, [entry(0), entry(1)])], hold: true },
+    ], [])
+    const changes: SessionJournalChange[] = []
+    const stream = new SessionEventStream(sessionClient(remote), ADDRESS, {
+      activateOnFollow: false,
+      publish: change => { changes.push(change) },
+      failed: vi.fn(),
+    })
+    try {
+      await stream.open({})
+      await vi.waitFor(() => { expect(changes).toHaveLength(2) })
+      expect(remote.followRequests).toEqual([
+        { address: ADDRESS, activate: false, assistantStream: true },
+        { address: ADDRESS, activate: false, assistantStream: true },
+      ])
+    } finally {
+      await stream.dispose()
+    }
+  })
+
+  it('explicit passive conversation follow does not retry a denied read as activation', async () => {
+    const denial = new RemoteError('remote-access/denied', 'unavailable', { action: 'session/follow', reason: 'no-allow' })
+    const remote = new ScriptedSessionRemote([{ frames: [], terminal: denial }], [])
+    const stream = new SessionEventStream(sessionClient(remote), ADDRESS, {
+      activateOnFollow: false, publish: vi.fn(), failed: vi.fn(),
+    })
+    try {
+      await expect(stream.open({})).rejects.toMatchObject({ code: 'remote-access/denied' })
+      expect(remote.followRequests).toEqual([{ address: ADDRESS, activate: false, assistantStream: true }])
+    } finally {
+      await stream.dispose()
+    }
+  })
+
   it('rejects an opted-in opening that omits its Assistant baseline', async () => {
     const remote = new ScriptedSessionRemote([{
       frames: [{

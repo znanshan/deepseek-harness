@@ -840,6 +840,22 @@ describe('subagent catalogs', () => {
     expect(mock.log.requests('session/page')).toEqual([])
   })
 
+  it('explicit passive conversation follow is carried from the client Session service to retained views', async ({ mock, remote, start }) => {
+    mock.load(sessionWorld)
+    remote.session.list.mockResolvedValueOnce(ok({ items: [summary(S1)] }))
+    const client = await start()
+    const ctx = new Context()
+    onTestFinished(() => ctx.fiber.dispose())
+    const sessions = new ClientSessions(ctx, client.ctx.remote, false)
+    await sessions.refresh()
+    using retained = sessions.retain(S1, { source: 'mainView' })
+    await retained.ready
+    expect(retained.binding.session.getSnapshot().openState).toBe('open')
+    expect(mock.log.requests(FOLLOW)).toMatchObject([
+      { address: { kind: 'session', sessionId: S1 }, activate: false, assistantStream: true },
+    ])
+  })
+
   it('keeps a catalog-discovered child address across identity resolution and status frames', async ({ mock, remote, start }) => {
     remote.session.list.mockImplementation(() => Promise.resolve(ok({ items: [
       summary(S1),

@@ -127,8 +127,10 @@ export class SessionManager {
     this.listSnapshotCache = this.buildListSnapshot()
   })
 
-  /** @param remote - generated Remote namespaces used by catalog and history readers. */
-  constructor(private readonly remote: SessionRemotes) {
+  /** @param remote - generated Remote namespaces used by catalog and history readers.
+   * @param activateOnFollow - browser history follow request policy.
+   */
+  constructor(private readonly remote: SessionRemotes, private readonly activateOnFollow = true) {
     this.listSnapshotCache = this.buildListSnapshot()
   }
 
@@ -272,6 +274,7 @@ export class SessionManager {
   private createSession(sessionId: SessionId): Session {
     const address = this.addresses.get(sessionId)
     return new Session(sessionId, this.remote, {
+      activateOnFollow: this.activateOnFollow,
       ...(address === undefined ? {} : { address }),
       // The sender's local first-send flip mirrors into the list row so the
       // session surfaces (lists filter on blank) before any host frame lands.

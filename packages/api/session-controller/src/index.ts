@@ -1,7 +1,7 @@
 /** Session Remote owner: cold reads, explicit Agent commands, and live control state. */
 
 import type { Agent } from '@deepseek-ai/dsh-agent'
-import { Context, Service } from '@deepseek-ai/cordis'
+import { Context, Service, type Volatile } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import { errorChain, type MessageSource } from '@deepseek-ai/dsh-llm'
 import type {} from '@deepseek-ai/dsh-client-file-upload'
@@ -77,12 +77,15 @@ export interface Config {
   readonly listWorkSliceMs?: number
   /** Trusted host configuration, never a remote request field. */
   readonly reserveInitialSystemHeadPresets?: string[]
+  /** Whether browser conversation history requests Agent activation. */
+  readonly clientFollowActivation?: boolean
 }
 
 /** Deployment policy after schema defaults have been applied. */
-type ResolvedConfig = Config & {
+type ResolvedConfig = Omit<Config, 'clientFollowActivation'> & {
   readonly listWorkSliceMs: number
   readonly reserveInitialSystemHeadPresets: string[]
+  readonly clientFollowActivation: Volatile<boolean>
 }
 
 /** Host service backing the generated `ctx.remote.session` namespace. */
@@ -106,6 +109,7 @@ export class SessionController extends TypertRemoteService {
     nativeOpen: z.never().description('Moved to the workspace-files plugin configuration.'),
     listWorkSliceMs: z.natural().min(1).default(16),
     reserveInitialSystemHeadPresets: z.array(z.string().min(1)).default([]),
+    clientFollowActivation: z.boolean().description('Whether browser conversation history requests Agent activation.').default(true).volatile(),
   })
 
   private historyController!: HistoryController

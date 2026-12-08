@@ -198,6 +198,13 @@ describe('Session-list work slices', () => {
     expect(SessionController.Config({ listWorkSliceMs: 32 })).toMatchObject({ listWorkSliceMs: 32 })
   })
 
+  it('explicit passive conversation follow is a validated synced deployment choice', () => {
+    expect(SessionController.Config({}).clientFollowActivation.get()).toBe(true)
+    expect(SessionController.Config({ clientFollowActivation: false }).clientFollowActivation.get()).toBe(false)
+    // @ts-expect-error -- untrusted configuration may carry an invalid type.
+    expect(() => SessionController.Config({ clientFollowActivation: 'false' })).toThrow()
+  })
+
   it('rejects the nativeOpen field that moved to workspace-files', () => {
     // @ts-expect-error -- a profile written for an earlier release can still carry the moved field.
     expect(() => SessionController.Config({ nativeOpen: false })).toThrow('expected nullable')
