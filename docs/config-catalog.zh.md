@@ -276,9 +276,20 @@ export interface Config {
 ## `@deepseek-ai/dsh-api-session-controller`
 
 - `inject`: `agentDefaultModel` · `agents` · `attachments` · `fileUploads` · `llm` · `remoteAccess` · `sessions` · `sessionProjections` · `sessionQuery` · `typert` · `typertGateway` · `workspaceRegistry`
-- `source`: [`packages/api/session-controller/src/index.ts:73`](../packages/api/session-controller/src/index.ts)
+- `refs`: `Volatile` (`@deepseek-ai/cordis`)
+- `source`: [`packages/api/session-controller/src/index.ts:85`](../packages/api/session-controller/src/index.ts)
 
 ```ts config-catalog
+/** Deployment policy after schema defaults have been applied. */
+type ResolvedConfig = Omit<Config, 'clientFollowActivation'> & {
+  /** Validated list work budget in milliseconds, including the schema default. */
+  readonly listWorkSliceMs: number
+  /** Validated trusted initial system head preset IDs. */
+  readonly reserveInitialSystemHeadPresets: string[]
+  /** Runtime-managed browser follow activation preference. */
+  readonly clientFollowActivation: Volatile<boolean>
+}
+
 /** Session Controller deployment policy. */
 export interface Config {
   /** Moved to the `workspace-files` plugin; a value here fails configuration loading. */

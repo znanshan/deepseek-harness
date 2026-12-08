@@ -83,8 +83,11 @@ export interface Config {
 
 /** Deployment policy after schema defaults have been applied. */
 type ResolvedConfig = Omit<Config, 'clientFollowActivation'> & {
+  /** Validated list work budget in milliseconds, including the schema default. */
   readonly listWorkSliceMs: number
+  /** Validated trusted initial system head preset IDs. */
   readonly reserveInitialSystemHeadPresets: string[]
+  /** Runtime-managed browser follow activation preference. */
   readonly clientFollowActivation: Volatile<boolean>
 }
 
@@ -126,13 +129,12 @@ export class SessionController extends TypertRemoteService {
 
   /**
    * @param ctx - Host context containing the Session capability assembly.
-   * @param config - trusted Session Controller deployment policy.
+   * @param config - validated deployment policy supplied by the plugin runtime.
    */
-  constructor(ctx: Context, config: Config) {
+  constructor(ctx: Context, config: ResolvedConfig) {
     super(ctx, 'sessionController', { namespace: 'session' })
-    const resolved = SessionController.Config(config)
-    this.listWorkSliceMs = resolved.listWorkSliceMs
-    this.protectedHeadPresetIds = new Set(resolved.reserveInitialSystemHeadPresets)
+    this.listWorkSliceMs = config.listWorkSliceMs
+    this.protectedHeadPresetIds = new Set(config.reserveInitialSystemHeadPresets)
   }
 
   protected async [Service.init](): Promise<void> {

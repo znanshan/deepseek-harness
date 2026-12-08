@@ -210,7 +210,7 @@ describe('Session-list work slices', () => {
     expect(() => SessionController.Config({ nativeOpen: false })).toThrow('expected nullable')
   })
 
-  it('routes an overridden budget through the public Session Controller', async () => {
+  it.each([undefined, false])('routes a resolved deployment budget through the public Session Controller (follow activation %s)', async (clientFollowActivation) => {
     const h = await harness([{ id: 'first', phase: 'cold' }, { id: 'middle', phase: 'cold' }, { id: 'last', phase: 'cold' }], 4)
     const dispose = (): void => {}
     h.ctx.provide('typert', {
@@ -223,6 +223,7 @@ describe('Session-list work slices', () => {
     h.ctx.provide('workspaceRegistry', { list: () => [], archivedSessionIds: [] } as never)
     const controller = await createSessionTestController(h.ctx, {
       listWorkSliceMs: 4,
+      ...clientFollowActivation === undefined ? {} : { clientFollowActivation },
       defaultModelSelection: () => ({ provider: 'test', model: 'test' }), cwd: '/tmp',
     })
     const yieldWork = vi.spyOn(scheduler, 'yield')
